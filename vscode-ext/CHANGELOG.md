@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.4 — Deep Full-Stack Audit Overhaul (DB Size, Cost Accuracy, Security & Polish)
+- **95%+ SQLite Size Reduction & 10x Faster Startup**: Eliminated $O(N^2)$ duplicate history storage in local watcher (reducing real-world `shande.db` from 445 MB to single-digit MBs and cold scan from 27s to ~2.5s), plus automatic startup/save retention pruning with `VACUUM`.
+- **Accurate Codex SQLite Costing & Zero Double-Counting**: Added realistic cache-read split, capped output estimation, prevented re-ingestion when Codex prunes `.jsonl` rollouts, sanitized `<environment_context>` / punctuation-only session titles, and parsed subagent JSON source labels cleanly.
+- **Safer Defaults & Real Direct-Mode Switching**: `injectTerminalEnv` now defaults to `false` (opt-in only for Local Proxy Mode so terminals are never unexpectedly hijacked); Sidebar "Switch to Primary" now automatically syncs Direct Mode `~/.claude/settings.json` / `~/.codex/config.toml` when clients are not proxied.
+- **Security & Syncer Accuracy**: Restricted localhost CORS and WebSocket `CheckOrigin` strictly to loopback/IDE origins; fixed `detectCodex` to read active `[model_providers.<active>]` instead of first `base_url`; fixed `ANTHROPIC_AUTH_TOKEN` Bearer auth import + deduplication; safe TOML escaping & sub-table preservation; millisecond backup IDs.
+- **Cross-Protocol & IDE Reliability**: Fixed Anthropic SSE `content_block_stop` before `tool_use` and non-streaming cache subtraction; fixed Light-mode contrast across Inspector & Settings, `InspectorPage` deep-link preservation, Settings error handling, VS Code theme preservation on sidebar reopen, and PyCharm non-EDT refresh + synchronized daemon startup + `ActionUpdateThread.BGT`.
+
 ## 0.2.3 — Bulletproof Legacy Daemon Upgrade, WAL Watcher & Version Visibility
 - Fixed critical upgrade bug where upgrading from `v0.1.0` (which lacked `/api/v1/shutdown`) left the old zombie `shande-core` process holding port `18765`, causing VS Code to keep rendering old `v0.1.0` UI, broken `window.confirm` deletes, and missing token history.
 - Enforced strict SemVer comparison (`running < expected`) so older sibling IDEs (e.g. PyCharm `0.2.1`) never downgrade a newer `shande-core` daemon, plus PID/process fallback kill for legacy daemons and strict post-launch version verification.

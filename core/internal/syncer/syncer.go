@@ -15,14 +15,15 @@ import (
 )
 
 type DiscoveredClient struct {
-	Client       string `json:"client"` // claude-code | codex
-	ConfigPath   string `json:"config_path"`
-	Exists       bool   `json:"exists"`
-	BaseURL      string `json:"base_url,omitempty"`
-	APIKeyMasked string `json:"api_key_masked,omitempty"`
-	HasKey       bool   `json:"has_key"`
-	IsProxied    bool   `json:"is_proxied"`
-	RawAPIKey    string `json:"-"`
+	Client         string `json:"client"` // claude-code | codex
+	ConfigPath     string `json:"config_path"`
+	Exists         bool   `json:"exists"`
+	BaseURL        string `json:"base_url,omitempty"`
+	APIKeyMasked   string `json:"api_key_masked,omitempty"`
+	HasKey         bool   `json:"has_key"`
+	IsProxied      bool   `json:"is_proxied"`
+	RawAPIKey      string `json:"-"`
+	UsesBearerAuth bool   `json:"-"`
 }
 
 type BackupInfo struct {
@@ -103,7 +104,9 @@ func (m *Manager) detectClaude() DiscoveredClient {
 			d.IsProxied = strings.Contains(u, "127.0.0.1:") || strings.Contains(u, "localhost:")
 		}
 		key, _ := env["ANTHROPIC_AUTH_TOKEN"].(string)
-		if key == "" {
+		if key != "" {
+			d.UsesBearerAuth = true
+		} else {
 			key, _ = env["ANTHROPIC_API_KEY"].(string)
 		}
 		if key != "" {
@@ -116,9 +119,46 @@ func (m *Manager) detectClaude() DiscoveredClient {
 }
 
 var (
-	reTomlBaseURL = regexp.MustCompile(`(?m)^\s*base_url\s*=\s*"([^"]+)"`)
-	reTomlAPIKey  = regexp.MustCompile(`(?m)^\s*(?:api_key|experimental_bearer_token)\s*=\s*"([^"]+)"`)
+	reTomlBaseURL = regexp.MustCompile(`(?m)^\s*base_url\s*=\s*["']([^"']+)["']`)
+	reTomlAPIKey  = regexp.MustCompile(`(?m)^\s*(?:api_key|experimental_bearer_token)\s*=\s*["']([^"']+)["']`)
+	reTopKeyVal   = regexp.MustCompile(`^\s*model_provider\s*=\s*["']([^"']+)["']`)
 )
+
+// extractCodexSection returns the body of [model_providers.<sectionKey>] if present, and top-level model_provider.
+func parseCodexActiveProvider(text string) (activeProvider, sectionBody string) {
+	lines := strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n")
+	for _, ln := range lines {
+		trim := strings.TrimSpace(ln)
+		if strings.HasPrefix(trim, "[") {
+			break
+		}
+		if m := reTopKeyVal.FindStringSubmatch(trim); len(m) == 2 {
+			activeProvider = strings.TrimSpace(m[1])
+		}
+	}
+	if activeProvider == "" {
+		return "", ""
+	}
+	targetHeader := fmt.Sprintf("[model_providers.%s]", activeProvider)
+	var buf []string
+	capturing := false
+	for _, ln := range lines {
+		trim := strings.TrimSpace(ln)
+		if strings.HasPrefix(trim, "[") {
+			if strings.EqualFold(trim, targetHeader) {
+				capturing = true
+				continue
+			}
+			if capturing {
+				break
+			}
+		}
+		if capturing {
+			buf = append(buf, ln)
+		}
+	}
+	return activeProvider, strings.Join(buf, "\n")
+}
 
 func (m *Manager) detectCodex() DiscoveredClient {
 	p := codexConfigPath()
@@ -127,11 +167,16 @@ func (m *Manager) detectCodex() DiscoveredClient {
 	if err == nil {
 		d.Exists = true
 		text := string(raw)
-		if matches := reTomlBaseURL.FindStringSubmatch(text); len(matches) == 2 {
+		_, activeBody := parseCodexActiveProvider(text)
+		searchScope := activeBody
+		if strings.TrimSpace(searchScope) == "" {
+			searchScope = text
+		}
+		if matches := reTomlBaseURL.FindStringSubmatch(searchScope); len(matches) == 2 {
 			d.BaseURL = matches[1]
 			d.IsProxied = strings.Contains(d.BaseURL, "127.0.0.1:") || strings.Contains(d.BaseURL, "localhost:")
 		}
-		if matches := reTomlAPIKey.FindStringSubmatch(text); len(matches) == 2 {
+		if matches := reTomlAPIKey.FindStringSubmatch(searchScope); len(matches) == 2 {
 			d.RawAPIKey = matches[1]
 			d.HasKey = true
 			d.APIKeyMasked = config.MaskAPIKey(d.RawAPIKey)
@@ -152,10 +197,14 @@ func (m *Manager) detectCodex() DiscoveredClient {
 	return d
 }
 
-// ImportExisting imports detected Claude Code / Codex upstream endpoints into Shande Switch Providers (skipping already-proxied localhost URLs).
+// ImportExisting imports detected Claude Code / Codex upstream endpoints into Shande Switch Providers (skipping already-proxied localhost URLs and duplicates).
 func (m *Manager) ImportExisting() ([]config.Provider, error) {
 	detected := m.Detect()
+	existing := m.cfgMgr.Get().Providers
 	var imported []config.Provider
+	normURL := func(u string) string {
+		return strings.ToLower(strings.TrimRight(strings.TrimSpace(u), "/"))
+	}
 	for _, d := range detected {
 		if !d.Exists || d.IsProxied || (d.BaseURL == "" && d.RawAPIKey == "") {
 			continue
@@ -171,7 +220,11 @@ func (m *Manager) ImportExisting() ([]config.Provider, error) {
 		if d.Client == "claude-code" {
 			p.Name = "Imported Claude Code"
 			p.Protocol = config.ProtocolAnthropic
-			p.AuthStyle = config.AuthXAPIKey
+			if d.UsesBearerAuth {
+				p.AuthStyle = config.AuthBearer
+			} else {
+				p.AuthStyle = config.AuthXAPIKey
+			}
 			p.BaseURL = d.BaseURL
 			if p.BaseURL == "" {
 				p.BaseURL = "https://api.anthropic.com"
@@ -187,10 +240,22 @@ func (m *Manager) ImportExisting() ([]config.Provider, error) {
 			}
 			p.APIKey = d.RawAPIKey
 		}
+		// Deduplicate against already configured providers of same protocol + base URL
+		dup := false
+		for _, ex := range existing {
+			if ex.Protocol == p.Protocol && normURL(ex.BaseURL) == normURL(p.BaseURL) {
+				dup = true
+				break
+			}
+		}
+		if dup {
+			continue
+		}
 		saved, err := m.cfgMgr.UpsertProvider(p)
 		if err != nil {
 			return imported, err
 		}
+		existing = append(existing, saved)
 		saved.APIKey = config.MaskAPIKey(saved.APIKey)
 		imported = append(imported, saved)
 	}
@@ -221,6 +286,7 @@ func (m *Manager) ApplyToClaude(profileSlug string) (BackupInfo, error) {
 	baseURL := fmt.Sprintf("http://%s:%d/p/%s/anthropic", host, port, profileSlug)
 	env["ANTHROPIC_BASE_URL"] = baseURL
 	env["ANTHROPIC_AUTH_TOKEN"] = "sk-shande-" + profileSlug
+	delete(env, "ANTHROPIC_API_KEY")
 	obj["env"] = env
 
 	if err := os.MkdirAll(filepath.Dir(target), 0o700); err != nil {
@@ -293,7 +359,13 @@ func (m *Manager) ApplyDirectProvider(client, providerID string) (BackupInfo, er
 		}
 		env["ANTHROPIC_BASE_URL"] = prov.BaseURL
 		if prov.APIKey != "" {
-			env["ANTHROPIC_AUTH_TOKEN"] = prov.APIKey
+			if prov.AuthStyle == config.AuthXAPIKey {
+				env["ANTHROPIC_API_KEY"] = prov.APIKey
+				delete(env, "ANTHROPIC_AUTH_TOKEN")
+			} else {
+				env["ANTHROPIC_AUTH_TOKEN"] = prov.APIKey
+				delete(env, "ANTHROPIC_API_KEY")
+			}
 		}
 		obj["env"] = env
 		if err := os.MkdirAll(filepath.Dir(target), 0o700); err != nil {
@@ -322,10 +394,18 @@ func (m *Manager) ApplyDirectProvider(client, providerID string) (BackupInfo, er
 	}
 }
 
-var reTopModelProvider = regexp.MustCompile(`(?m)^(\s*model_provider\s*=\s*)"[^"]*"`)
+var reTopModelProviderLine = regexp.MustCompile(`^(\s*model_provider\s*=\s*)["'][^"']*["']`)
+
+func escapeTomlString(s string) string {
+	s = strings.ReplaceAll(s, "\r", "")
+	s = strings.ReplaceAll(s, "\n", " ")
+	s = strings.ReplaceAll(s, `\`, `\\`)
+	s = strings.ReplaceAll(s, `"`, `\"`)
+	return s
+}
 
 // patchCodexToml preserves all existing sections/settings in ~/.codex/config.toml and only updates
-// top-level model_provider plus upserts the single [model_providers.<sectionKey>] block.
+// top-level model_provider (never touching [profiles.*] sub-tables) plus upserts the single [model_providers.<sectionKey>] block.
 func patchCodexToml(existing, sectionKey, displayName, baseURL, token string) string {
 	// 1. Remove any previous [model_providers.<sectionKey>] section while keeping everything else intact
 	header := fmt.Sprintf("[model_providers.%s]", sectionKey)
@@ -345,15 +425,27 @@ func patchCodexToml(existing, sectionKey, displayName, baseURL, token string) st
 			kept = append(kept, ln)
 		}
 	}
-	body := strings.TrimRight(strings.Join(kept, "\n"), "\n")
 
-	// 2. Switch top-level model_provider cleanly
-	if reTopModelProvider.MatchString(body) {
-		body = reTopModelProvider.ReplaceAllString(body, fmt.Sprintf(`${1}"%s"`, sectionKey))
-	} else if body != "" {
-		body = fmt.Sprintf("model_provider = \"%s\"\n%s", sectionKey, body)
-	} else {
-		body = fmt.Sprintf("model_provider = \"%s\"", sectionKey)
+	// 2. Update ONLY top-level model_provider (before the first [section] header)
+	updatedTop := false
+	inTop := true
+	for i, ln := range kept {
+		trim := strings.TrimSpace(ln)
+		if strings.HasPrefix(trim, "[") {
+			inTop = false
+		}
+		if inTop && !updatedTop && reTopModelProviderLine.MatchString(ln) {
+			kept[i] = reTopModelProviderLine.ReplaceAllString(ln, fmt.Sprintf(`${1}"%s"`, escapeTomlString(sectionKey)))
+			updatedTop = true
+		}
+	}
+	body := strings.TrimRight(strings.Join(kept, "\n"), "\n")
+	if !updatedTop {
+		if body != "" {
+			body = fmt.Sprintf("model_provider = \"%s\"\n%s", escapeTomlString(sectionKey), body)
+		} else {
+			body = fmt.Sprintf("model_provider = \"%s\"", escapeTomlString(sectionKey))
+		}
 	}
 
 	// 3. Append clean [model_providers.<sectionKey>] block compatible with Codex CLI & Codex VS Code Extension
@@ -365,14 +457,14 @@ base_url = "%s"
 wire_api = "responses"
 requires_openai_auth = false
 experimental_bearer_token = "%s"
-`, sectionKey, displayName, baseURL, token)
+`, sectionKey, escapeTomlString(displayName), escapeTomlString(baseURL), escapeTomlString(token))
 
 	return body + block
 }
 
 func (m *Manager) createBackup(client, targetPath string) (BackupInfo, error) {
 	now := time.Now().UTC()
-	id := fmt.Sprintf("%s-%s", client, now.Format("20060102-150405"))
+	id := fmt.Sprintf("%s-%s", client, now.Format("20060102-150405.000"))
 	backupPath := filepath.Join(m.backupDir, id+".bak")
 	metaPath := filepath.Join(m.backupDir, id+".meta.json")
 

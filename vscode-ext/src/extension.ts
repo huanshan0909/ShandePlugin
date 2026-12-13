@@ -36,7 +36,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 
   const applyTerminalEnv = () => {
     const cfg = vscode.workspace.getConfiguration('shandeSwitch');
-    const inject = cfg.get<boolean>('injectTerminalEnv', true);
+    const inject = cfg.get<boolean>('injectTerminalEnv', false);
     const col = context.environmentVariableCollection;
     col.clear();
     if (!inject) {
@@ -80,7 +80,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     );
   };
 
-  const sidebar = new SidebarViewProvider(daemon, async (slug) => {
+  const sidebar = new SidebarViewProvider(daemon, getWorkspaceProfile(), async (slug) => {
     await context.workspaceState.update(WORKSPACE_PROFILE_KEY, slug);
     applyTerminalEnv();
     await refreshStatusBar();
@@ -105,10 +105,13 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 
     vscode.commands.registerCommand('shandeSwitch.openDashboard', async () => {
       await daemon.ensureRunning();
+      const wasExisting = Boolean(dashboardPanel);
       dashboardPanel = openDashboardPanel(daemon, getWorkspaceProfile(), dashboardPanel);
-      dashboardPanel.onDidDispose(() => {
-        dashboardPanel = undefined;
-      });
+      if (!wasExisting) {
+        dashboardPanel.onDidDispose(() => {
+          dashboardPanel = undefined;
+        });
+      }
     }),
 
     vscode.commands.registerCommand('shandeSwitch.openInBrowser', async () => {
@@ -149,8 +152,12 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 
     vscode.commands.registerCommand('shandeSwitch.toggleTerminalInject', async () => {
       const cfg = vscode.workspace.getConfiguration('shandeSwitch');
-      const next = !cfg.get<boolean>('injectTerminalEnv', true);
-      await cfg.update('injectTerminalEnv', next, vscode.ConfigurationTarget.Workspace);
+      const next = !cfg.get<boolean>('injectTerminalEnv', false);
+      const target =
+        vscode.workspace.workspaceFolders && vscode.workspace.workspaceFolders.length > 0
+          ? vscode.ConfigurationTarget.Workspace
+          : vscode.ConfigurationTarget.Global;
+      await cfg.update('injectTerminalEnv', next, target);
       applyTerminalEnv();
       vscode.window.showInformationMessage(
         tr(
@@ -204,7 +211,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 
     vscode.commands.registerCommand('shandeSwitch.quickMenu', async () => {
       const cfg = vscode.workspace.getConfiguration('shandeSwitch');
-      const injectOn = cfg.get<boolean>('injectTerminalEnv', true);
+      const injectOn = cfg.get<boolean>('injectTerminalEnv', false);
       const profile = getWorkspaceProfile();
       const langSwitch = currentLang() === 'zh' ? '中文 → English' : 'English → 中文';
       const choice = await vscode.window.showQuickPick(

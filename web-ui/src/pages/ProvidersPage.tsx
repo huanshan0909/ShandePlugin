@@ -43,12 +43,12 @@ export const ProvidersPage: React.FC<Props> = ({ lang, privacyMask, refreshTick,
   const [confirmDeleteId, setConfirmDeleteId] = useState<string>('');
   const [saving, setSaving] = useState(false);
   const [importing, setImporting] = useState(false);
-  const [toast, setToast] = useState('');
+  const [toast, setToast] = useState<{ msg: string; isError?: boolean } | null>(null);
   const [error, setError] = useState('');
 
-  const showToast = (msg: string) => {
-    setToast(msg);
-    setTimeout(() => setToast(''), 2500);
+  const showToast = (msg: string, isError = false) => {
+    setToast({ msg, isError });
+    setTimeout(() => setToast(null), 2800);
   };
 
   const load = async () => {
@@ -89,7 +89,7 @@ export const ProvidersPage: React.FC<Props> = ({ lang, privacyMask, refreshTick,
       onConfigChanged();
       showToast(res.imported.length > 0 ? `${t(lang, 'importSuccess')}${res.imported.length}` : t(lang, 'importNone'));
     } catch (err: unknown) {
-      showToast(String(err));
+      showToast(err instanceof Error ? err.message : String(err), true);
     } finally {
       setImporting(false);
     }
@@ -102,14 +102,14 @@ export const ProvidersPage: React.FC<Props> = ({ lang, privacyMask, refreshTick,
       onConfigChanged();
       showToast(!p.enabled ? t(lang, 'enabled') : t(lang, 'disabled'));
     } catch (err: unknown) {
-      showToast(String(err));
+      showToast(err instanceof Error ? err.message : String(err), true);
     }
   };
 
   const handleDelete = async (p: Provider) => {
     if (confirmDeleteId !== p.id) {
       setConfirmDeleteId(p.id);
-      setTimeout(() => setConfirmDeleteId((cur) => (cur === p.id ? '' : cur)), 5000);
+      setTimeout(() => setConfirmDeleteId((cur) => (cur === p.id ? '' : cur)), 8000);
       return;
     }
     setConfirmDeleteId('');
@@ -119,7 +119,7 @@ export const ProvidersPage: React.FC<Props> = ({ lang, privacyMask, refreshTick,
       onConfigChanged();
       showToast(`${t(lang, 'delete')}: ${p.name}`);
     } catch (err: unknown) {
-      showToast(String(err));
+      showToast(err instanceof Error ? err.message : String(err), true);
     }
   };
 
@@ -148,8 +148,14 @@ export const ProvidersPage: React.FC<Props> = ({ lang, privacyMask, refreshTick,
         <div className="flex items-center gap-2 min-w-0">
           <h2 className="text-sm sm:text-base font-semibold tracking-tight truncate">{t(lang, 'navProviders')}</h2>
           {toast && (
-            <span className="px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-400 text-[11px] whitespace-nowrap">
-              {toast}
+            <span
+              className={`px-2 py-0.5 rounded text-[11px] whitespace-nowrap ${
+                toast.isError
+                  ? 'bg-rose-500/15 text-rose-600 dark:text-rose-400'
+                  : 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-400'
+              }`}
+            >
+              {toast.msg}
             </span>
           )}
         </div>
@@ -230,8 +236,8 @@ export const ProvidersPage: React.FC<Props> = ({ lang, privacyMask, refreshTick,
                     title={p.enabled ? t(lang, 'enabled') : t(lang, 'disabled')}
                     className={`p-1.5 rounded-lg border transition ${
                       p.enabled
-                        ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-500'
-                        : 'border-slate-700 text-slate-500'
+                        ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400'
+                        : 'border-slate-300 dark:border-slate-700 text-slate-500'
                     }`}
                   >
                     <Power className="w-3.5 h-3.5" />
@@ -267,7 +273,7 @@ export const ProvidersPage: React.FC<Props> = ({ lang, privacyMask, refreshTick,
                     <button
                       onClick={() => setEditing({ ...p, api_key: '' })}
                       title={t(lang, 'edit')}
-                      className="p-1.5 rounded-md hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-500 hover:text-slate-200"
+                      className="p-1.5 rounded-md hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-500 hover:text-slate-900 dark:hover:text-slate-200"
                     >
                       <Edit3 className="w-3.5 h-3.5" />
                     </button>
@@ -299,7 +305,7 @@ export const ProvidersPage: React.FC<Props> = ({ lang, privacyMask, refreshTick,
           >
             <div className="flex items-center justify-between">
               <h3 className="font-semibold text-sm">{editing.id ? t(lang, 'edit') : t(lang, 'addProvider')}</h3>
-              <button type="button" onClick={() => setEditing(null)} className="text-slate-500 hover:text-slate-200">
+              <button type="button" onClick={() => setEditing(null)} className="text-slate-500 hover:text-slate-900 dark:hover:text-slate-200">
                 <X className="w-4 h-4" />
               </button>
             </div>

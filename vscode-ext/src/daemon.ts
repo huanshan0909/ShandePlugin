@@ -27,7 +27,7 @@ export interface ProfileSummary {
   description?: string;
 }
 
-export const EXPECTED_CORE_VERSION = '0.2.3';
+export const EXPECTED_CORE_VERSION = '0.2.4';
 
 export function compareSemver(a?: string, b?: string): number {
   const pa = (a || '0.0.0').replace(/^v/i, '').split('.').map((x) => parseInt(x, 10) || 0);
@@ -44,6 +44,7 @@ export function compareSemver(a?: string, b?: string): number {
 export class DaemonManager {
   private readonly extPath: string;
   private readonly output: vscode.OutputChannel;
+  private startInFlight?: Promise<boolean>;
 
   constructor(extPath: string, output: vscode.OutputChannel) {
     this.extPath = extPath;
@@ -88,11 +89,13 @@ export class DaemonManager {
     });
   }
 
-  private readDaemonPid(): number | null {
+  private readDaemonPid(expectedHost: string, expectedPort: number): number | null {
     try {
       const p = path.join(os.homedir(), '.shande-switch', 'daemon.json');
       if (!fs.existsSync(p)) return null;
-      const parsed = JSON.parse(fs.readFileSync(p, 'utf8')) as { pid?: number };
+      const parsed = JSON.parse(fs.readFileSync(p, 'utf8')) as { pid?: number; host?: string; port?: number };
+      if (parsed.host && parsed.host !== expectedHost) return null;
+      if (typeof parsed.port === 'number' && parsed.port !== expectedPort) return null;
       return typeof parsed.pid === 'number' && parsed.pid > 0 ? parsed.pid : null;
     } catch {
       return null;
@@ -124,6 +127,7 @@ export class DaemonManager {
   }
 
   async forceStopRunningDaemon(): Promise<void> {
+    const { host, port } = this.getEndpoint();
     // Step 1: graceful HTTP shutdown (supported on shande-core >= 0.2.0)
     await this.requestShutdown();
     for (let i = 0; i < 8; i++) {
@@ -131,10 +135,10 @@ export class DaemonManager {
       if (!(await this.isHealthy())) return;
     }
 
-    // Step 2: zombie daemon without /api/v1/shutdown (e.g. v0.1.0) — kill PID from daemon.json
-    const pid = this.readDaemonPid();
+    // Step 2: zombie daemon without /api/v1/shutdown (e.g. v0.1.0) — kill PID only if daemon.json matches our host:port
+    const pid = this.readDaemonPid(host, port);
     if (pid) {
-      this.output.appendLine(`[Shande Switch] Force-stopping legacy daemon PID ${pid}`);
+      this.output.appendLine(`[Shande Switch] Force-stopping legacy daemon PID ${pid} (${host}:${port})`);
       this.killPid(pid);
       for (let i = 0; i < 8; i++) {
         await new Promise((r) => setTimeout(r, 150));
@@ -142,10 +146,10 @@ export class DaemonManager {
       }
     }
 
-    // Step 3: final fallback if healthz confirmed it's shande-core holding the port
+    // Step 3: final fallback on default port if healthz confirmed it's shande-core holding the port
     const still = await this.checkHealth();
-    if (still.ok && (!still.service || still.service === 'shande-core')) {
-      this.output.appendLine('[Shande Switch] Force-stopping remaining shande-core process on port');
+    if (port === 18765 && still.ok && still.service === 'shande-core') {
+      this.output.appendLine('[Shande Switch] Force-stopping remaining shande-core process on default port');
       this.killAllShandeCore();
       for (let i = 0; i < 10; i++) {
         await new Promise((r) => setTimeout(r, 150));
@@ -155,6 +159,16 @@ export class DaemonManager {
   }
 
   async ensureRunning(): Promise<boolean> {
+    if (this.startInFlight) {
+      return this.startInFlight;
+    }
+    this.startInFlight = this.ensureRunningInternal().finally(() => {
+      this.startInFlight = undefined;
+    });
+    return this.startInFlight;
+  }
+
+  private async ensureRunningInternal(): Promise<boolean> {
     const health = await this.checkHealth();
     const bin = this.resolveBinary();
     if (health.ok) {

@@ -76,8 +76,9 @@ export class SidebarViewProvider implements vscode.WebviewViewProvider {
   private profileSlug = 'default';
   private renderSeq = 0;
 
-  constructor(daemon: DaemonManager, onProfileChange?: (slug: string) => void) {
+  constructor(daemon: DaemonManager, initialProfile = 'default', onProfileChange?: (slug: string) => void) {
     this.daemon = daemon;
+    this.profileSlug = initialProfile || 'default';
     this.onProfileChange = onProfileChange;
   }
 
@@ -96,7 +97,7 @@ export class SidebarViewProvider implements vscode.WebviewViewProvider {
     });
     webviewView.onDidChangeVisibility(() => {
       if (webviewView.visible) {
-        this.syncTheme();
+        // Do NOT force-reset theme on visibility change (preserves user's chosen Light/Dark mode in localStorage)
         this.refresh();
       }
     });

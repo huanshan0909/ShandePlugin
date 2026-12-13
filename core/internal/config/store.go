@@ -262,6 +262,7 @@ func (m *Manager) UpsertProvider(p Provider) (Provider, error) {
 	found := false
 	for i := range m.cfg.Providers {
 		if m.cfg.Providers[i].ID == p.ID && p.ID != "" {
+			oldProto := m.cfg.Providers[i].Protocol
 			// Preserve existing APIKey when caller sends masked placeholder or empty string on edit
 			if p.APIKey == "" || p.APIKey == "****" || strings.Contains(p.APIKey, "••••") {
 				p.APIKey = m.cfg.Providers[i].APIKey
@@ -269,6 +270,16 @@ func (m *Manager) UpsertProvider(p Provider) (Provider, error) {
 			p.CreatedAt = m.cfg.Providers[i].CreatedAt
 			p.UpdatedAt = now
 			m.cfg.Providers[i] = p
+			// If provider protocol changed, remove stale ID from old protocol route lists
+			if oldProto != p.Protocol {
+				for j := range m.cfg.Profiles {
+					if oldProto == ProtocolAnthropic {
+						m.cfg.Profiles[j].AnthropicRoute.ProviderIDs = removeStr(m.cfg.Profiles[j].AnthropicRoute.ProviderIDs, p.ID)
+					} else if oldProto == ProtocolOpenAI {
+						m.cfg.Profiles[j].OpenAIRoute.ProviderIDs = removeStr(m.cfg.Profiles[j].OpenAIRoute.ProviderIDs, p.ID)
+					}
+				}
+			}
 			found = true
 			break
 		}
@@ -315,6 +326,16 @@ func (m *Manager) DeleteProvider(id string) error {
 	for i := range m.cfg.Profiles {
 		m.cfg.Profiles[i].AnthropicRoute.ProviderIDs = removeStr(m.cfg.Profiles[i].AnthropicRoute.ProviderIDs, id)
 		m.cfg.Profiles[i].OpenAIRoute.ProviderIDs = removeStr(m.cfg.Profiles[i].OpenAIRoute.ProviderIDs, id)
+		for j := range m.cfg.Profiles[i].AnthropicRoute.ModelMappings {
+			if m.cfg.Profiles[i].AnthropicRoute.ModelMappings[j].TargetProviderID == id {
+				m.cfg.Profiles[i].AnthropicRoute.ModelMappings[j].TargetProviderID = ""
+			}
+		}
+		for j := range m.cfg.Profiles[i].OpenAIRoute.ModelMappings {
+			if m.cfg.Profiles[i].OpenAIRoute.ModelMappings[j].TargetProviderID == id {
+				m.cfg.Profiles[i].OpenAIRoute.ModelMappings[j].TargetProviderID = ""
+			}
+		}
 	}
 	err := m.saveLocked()
 	snap := cloneConfig(m.cfg)

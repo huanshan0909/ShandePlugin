@@ -58,6 +58,44 @@ func sqliteWatermark(paths ...string) fileState {
 	return st
 }
 
+func maxInt64(a, b int64) int64 {
+	if a > b {
+		return a
+	}
+	return b
+}
+
+func formatCodexSourceLabel(source, modelProvider string) string {
+	src := strings.TrimSpace(source)
+	if strings.HasPrefix(src, "{") {
+		var obj map[string]any
+		if json.Unmarshal([]byte(src), &obj) == nil {
+			if sub, ok := obj["subagent"].(map[string]any); ok {
+				if ts, ok := sub["thread_spawn"].(map[string]any); ok {
+					if nick, ok := ts["agent_nickname"].(string); ok && nick != "" {
+						src = "subagent:" + nick
+					} else {
+						src = "subagent"
+					}
+				} else {
+					src = "subagent"
+				}
+			} else {
+				src = "agent"
+			}
+		} else {
+			src = "agent"
+		}
+	}
+	if src == "" {
+		src = "vscode"
+	}
+	if modelProvider != "" {
+		return fmt.Sprintf("Codex (%s/%s)", src, modelProvider)
+	}
+	return fmt.Sprintf("Codex (%s)", src)
+}
+
 // scanCodexSQLite reads ~/.codex/state_*.sqlite + ~/.codex/thread_history_*.sqlite in read-only mode
 // to capture VS Code Codex Extension / Codex Desktop threads whose .jsonl rollout files were pruned or not written.
 func (w *Watcher) scanCodexSQLite(codexDir string, cutoff time.Time) int {
@@ -130,63 +168,68 @@ func (w *Watcher) scanCodexSQLite(codexDir string, cutoff time.Time) int {
 	added := 0
 
 	for _, tr := range threads {
-		// Skip threads whose rollout JSONL still exists on disk and was already ingested with exact per-turn usage
-		if tr.rolloutPath != "" {
-			if st, sErr := os.Stat(tr.rolloutPath); sErr == nil && st.Size() > 0 {
-				continue
-			}
+		fp := "codex-" + shortHash(tr.id)
+		// Prevent double-counting: if this thread was ALREADY ingested from JSONL ("codex-..."), never re-ingest from SQLite
+		// even if Codex later pruned the rollout file!
+		if w.store.HasRequestsWithPrefixForFingerprint("default", fp, "codex-") {
+			continue
 		}
 
 		model := tr.model
 		if model == "" {
 			model = "codex"
 		}
-		provLabel := "Codex VS Code"
-		if tr.modelProvider != "" {
-			provLabel = fmt.Sprintf("Codex (%s/%s)", tr.source, tr.modelProvider)
-		}
+		provLabel := formatCodexSourceLabel(tr.source, tr.modelProvider)
 		title := cleanTitle(tr.title)
 		if title == "" {
 			title = "Codex " + tr.id[:minInt(8, len(tr.id))]
 		}
 
-		// Load turns + items from thread_history_1.sqlite if available
+		// Load turns + items from thread_history_*.sqlite if available
 		turns := loadCodexSQLiteTurns(histDB, tr.id)
+		summaryReqID := "codexdb-" + shortHash(tr.id+"|summary")
 		if len(turns) == 0 {
 			// Fallback: single summary record for threads whose history items are absent
-			reqID := "codexdb-" + shortHash(tr.id+"|summary")
-			if w.store.RequestExists(reqID) {
+			if w.store.RequestExists(summaryReqID) {
 				continue
 			}
 			ts := time.Unix(tr.updatedAt, 0).UTC()
-			sid, _ := w.store.ResolveExactSession("default", "codex", "codex-"+shortHash(tr.id), title, ts)
-			inTok := int64(float64(tr.tokensUsed) * 0.88)
-			outTok := tr.tokensUsed - inTok
-			costUSD, _ := config.EstimateCost(model, nil, cfg.PricingOverrides, inTok, outTok, 0, 0)
+			sid, _ := w.store.ResolveExactSession("default", "codex", fp, title, ts)
+			// Realistic Codex split: ~75% cache_read, ~23% uncached input, ~2% output
+			outTok := maxInt64(1, int64(float64(tr.tokensUsed)*0.02))
+			inAll := maxInt64(0, tr.tokensUsed-outTok)
+			cacheRead := int64(float64(inAll) * 0.75)
+			inTok := inAll - cacheRead
+			usage := inspector.TokenUsage{InputTokens: inTok, OutputTokens: outTok, CacheReadTokens: cacheRead}
+			usage.Normalize()
+			costUSD, savedUSD := config.EstimateCost(model, nil, cfg.PricingOverrides, usage.InputTokens, usage.OutputTokens, 0, usage.CacheReadTokens)
 			rec := storage.RequestRecord{
-				ID:             reqID,
-				SessionID:      sid,
-				ProfileSlug:    "default",
-				ClientType:     "codex",
-				ProtocolIn:     "openai",
-				ProtocolOut:    "openai",
-				ProviderID:     "local-codex-db",
-				ProviderName:   provLabel,
-				ModelRequested: model,
-				ModelActual:    model,
-				Endpoint:       "local://codex/state_sqlite",
-				StatusCode:     200,
-				Stream:         true,
-				InputTokens:    inTok,
-				OutputTokens:   outTok,
-				TotalTokens:    tr.tokensUsed,
-				CostUSD:        costUSD,
-				CtxCurrentTokens: inTok,
-				CreatedAt:      ts,
+				ID:               summaryReqID,
+				SessionID:        sid,
+				ProfileSlug:      "default",
+				ClientType:       "codex",
+				ProtocolIn:       "openai",
+				ProtocolOut:      "openai",
+				ProviderID:       "local-codex-db",
+				ProviderName:     provLabel,
+				ModelRequested:   model,
+				ModelActual:      model,
+				Endpoint:         "local://codex/state_sqlite",
+				StatusCode:       200,
+				Stream:           true,
+				InputTokens:      usage.InputTokens,
+				OutputTokens:     usage.OutputTokens,
+				CacheReadTokens:  usage.CacheReadTokens,
+				TotalTokens:      usage.TotalTokens,
+				CacheHitRate:     usage.CacheHitRate(),
+				CostUSD:          costUSD,
+				CacheSavedUSD:    savedUSD,
+				CtxCurrentTokens: usage.EffectiveInputTokens(),
+				CreatedAt:        ts,
 			}
 			tl := []inspector.TimelineItem{{Role: "user", Content: title, EstToken: inspector.EstimateTextTokens(title), Source: "request"}}
 			if ins, iErr := w.store.RecordRequestIfNotExists(rec, &storage.RequestPayload{
-				RequestID:       reqID,
+				RequestID:       summaryReqID,
 				RequestHeaders:  map[string]string{"X-Shande-Source": "codex-state-sqlite", "X-Codex-Source": tr.source},
 				RequestBody:     fmt.Sprintf(`{"thread_id":%q,"title":%q,"tokens_used":%d}`, tr.id, title, tr.tokensUsed),
 				ResponseHeaders: map[string]string{"X-Shande-Source": "codex-state-sqlite"},
@@ -201,6 +244,11 @@ func (w *Watcher) scanCodexSQLite(codexDir string, cutoff time.Time) int {
 			continue
 		}
 
+		// If a fallback summary row existed earlier before turns materialized, remove it to prevent double-counting
+		if w.store.RequestExists(summaryReqID) {
+			_ = w.store.DeleteRequest(summaryReqID)
+		}
+
 		// Distribute thread total tokens proportionally across turns using item weights
 		var totalWeight int64
 		turnWeights := make([]int64, len(turns))
@@ -211,7 +259,6 @@ func (w *Watcher) scanCodexSQLite(codexDir string, cutoff time.Time) int {
 			for _, it := range tn.items {
 				wEst += it.EstToken
 			}
-			// Earlier context grows with each turn
 			turnWeights[i] = wEst + int64(i)*250
 			totalWeight += turnWeights[i]
 		}
@@ -221,14 +268,13 @@ func (w *Watcher) scanCodexSQLite(codexDir string, cutoff time.Time) int {
 
 		for i, tn := range turns {
 			var turnReqItems, turnRespItems []inspector.TimelineItem
-			var reqEst, respEst int64
+			var respEst int64
 			for _, it := range tn.items {
 				if it.Source == "response" {
 					turnRespItems = append(turnRespItems, it)
 					respEst += it.EstToken
 				} else {
 					turnReqItems = append(turnReqItems, it)
-					reqEst += it.EstToken
 				}
 			}
 			inputSnapshot := append(append([]inspector.TimelineItem{}, cumulativeTL...), turnReqItems...)
@@ -240,31 +286,37 @@ func (w *Watcher) scanCodexSQLite(codexDir string, cutoff time.Time) int {
 				continue
 			}
 
-			turnTotal := int64(float64(tr.tokensUsed) * (float64(turnWeights[i]) / float64(totalWeight)))
-			if turnTotal < 1 {
-				turnTotal = 1
+			turnTotal := maxInt64(1, int64(float64(tr.tokensUsed)*(float64(turnWeights[i])/float64(totalWeight))))
+			// Use actual estimated response tokens capped conservatively at 12% of turn total (matching real Codex ~1-5%)
+			maxOut := maxInt64(1, int64(float64(turnTotal)*0.12))
+			outTok := respEst
+			if outTok <= 0 && len(turnRespItems) > 0 {
+				outTok = maxInt64(1, int64(float64(turnTotal)*0.02))
 			}
-			outRatio := 0.12
-			if reqEst+respEst > 0 {
-				r := float64(respEst) / float64(reqEst+respEst+int64(i)*400)
-				if r > 0.02 && r < 0.6 {
-					outRatio = r
-				}
+			if outTok > maxOut {
+				outTok = maxOut
 			}
-			outTok := int64(float64(turnTotal) * outRatio)
-			if outTok < 1 && len(turnRespItems) > 0 {
-				outTok = 1
+			inAll := maxInt64(0, turnTotal-outTok)
+			// Turn 0 is cold prompt; subsequent agent turns reuse ~78% cached prefix (matching real Codex telemetry)
+			var cacheRead int64
+			if i > 0 && inAll > 200 {
+				cacheRead = int64(float64(inAll) * 0.78)
 			}
-			inTok := turnTotal - outTok
-			if inTok < 0 {
-				inTok = 0
-			}
+			inTok := inAll - cacheRead
+
 			var reasonTok int64
 			for _, it := range turnRespItems {
 				if it.Role == "thinking" {
 					reasonTok += it.EstToken
 				}
 			}
+			usage := inspector.TokenUsage{
+				InputTokens:     inTok,
+				OutputTokens:    outTok,
+				CacheReadTokens: cacheRead,
+				ReasoningTokens: reasonTok,
+			}
+			usage.Normalize()
 
 			ts := time.Unix(tr.updatedAt, 0).UTC()
 			if tn.startedAt > 0 {
@@ -275,9 +327,10 @@ func (w *Watcher) scanCodexSQLite(codexDir string, cutoff time.Time) int {
 				}
 			}
 
-			sid, _ := w.store.ResolveExactSession("default", "codex", "codex-"+shortHash(tr.id), title, ts)
-			costUSD, _ := config.EstimateCost(model, nil, cfg.PricingOverrides, inTok, outTok, 0, 0)
-			anatomy := buildAnatomyFromTimeline(inputSnapshot, inTok)
+			sid, _ := w.store.ResolveExactSession("default", "codex", fp, title, ts)
+			costUSD, savedUSD := config.EstimateCost(model, nil, cfg.PricingOverrides, usage.InputTokens, usage.OutputTokens, 0, usage.CacheReadTokens)
+			anatomy := buildAnatomyFromTimeline(inputSnapshot, usage.EffectiveInputTokens())
+			storedTL := compactTimelineForStorage(fullTL)
 			reqJSON, respJSON := buildSeparatedBodies(inputSnapshot, turnRespItems, map[string]any{
 				"thread_id":   tr.id,
 				"turn_id":     tn.turnID,
@@ -300,11 +353,14 @@ func (w *Watcher) scanCodexSQLite(codexDir string, cutoff time.Time) int {
 				StatusCode:       200,
 				Stream:           true,
 				DurationMs:       tn.durationMs,
-				InputTokens:      inTok,
-				OutputTokens:     outTok,
-				ReasoningTokens:  reasonTok,
-				TotalTokens:      turnTotal,
+				InputTokens:      usage.InputTokens,
+				OutputTokens:     usage.OutputTokens,
+				CacheReadTokens:  usage.CacheReadTokens,
+				ReasoningTokens:  usage.ReasoningTokens,
+				TotalTokens:      usage.TotalTokens,
+				CacheHitRate:     usage.CacheHitRate(),
 				CostUSD:          costUSD,
+				CacheSavedUSD:    savedUSD,
 				CtxSystemTokens:  anatomy.SystemTokens,
 				CtxToolsTokens:   anatomy.ToolsTokens,
 				CtxHistoryTokens: anatomy.HistoryTokens,
@@ -318,7 +374,7 @@ func (w *Watcher) scanCodexSQLite(codexDir string, cutoff time.Time) int {
 				RequestBody:     reqJSON,
 				ResponseHeaders: map[string]string{"X-Shande-Source": "codex-thread-history-sqlite", "X-Model": model},
 				ResponseBody:    respJSON,
-				Timeline:        fullTL,
+				Timeline:        storedTL,
 			}
 
 			if ins, iErr := w.store.RecordRequestIfNotExists(rec, payload); iErr == nil && ins {

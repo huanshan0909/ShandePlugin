@@ -63,10 +63,10 @@ export const api = {
   listProfiles: () => req<{ profiles: Profile[]; active_profile: string }>('/api/v1/profiles'),
   saveProfile: (prof: Partial<Profile>) =>
     req<Profile>('/api/v1/profiles', { method: 'POST', body: JSON.stringify(prof) }),
-  promoteProvider: (slug: string, protocol: 'anthropic' | 'openai', provider_id: string) =>
-    req<Profile>(`/api/v1/profiles/${encodeURIComponent(slug)}/promote`, {
+  promoteProvider: (slug: string, protocol: 'anthropic' | 'openai', provider_id: string, sync_direct = true) =>
+    req<{ profile: Profile; direct_synced?: boolean; client?: string }>(`/api/v1/profiles/${encodeURIComponent(slug)}/promote`, {
       method: 'POST',
-      body: JSON.stringify({ protocol, provider_id }),
+      body: JSON.stringify({ protocol, provider_id, sync_direct }),
     }),
   deleteProfile: (slug: string) =>
     req<{ deleted: string }>(`/api/v1/profiles/${encodeURIComponent(slug)}`, { method: 'DELETE' }),

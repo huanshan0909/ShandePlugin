@@ -38,9 +38,8 @@ export const InspectorPage: React.FC<Props> = ({ lang, config, privacyMask, init
     const res = await api.listRequests({ profile, status: statusOnly, q: search, limit: 80 });
     const list = res.items ?? [];
     setItems(list);
-    if (list.length === 0) {
-      setSelectedId('');
-    } else if (!selectedId || !list.some((x) => x.id === selectedId)) {
+    // Preserve explicit selectedId (e.g. deep-linked from SessionsPage even if older than top 80)
+    if (!selectedId && list.length > 0) {
       setSelectedId(list[0].id);
     }
   };
@@ -58,7 +57,11 @@ export const InspectorPage: React.FC<Props> = ({ lang, config, privacyMask, init
       setDetail(null);
       return;
     }
-    api.getRequestDetail(selectedId).then(setDetail).catch(() => {});
+    let active = true;
+    api.getRequestDetail(selectedId).then((d) => {
+      if (active) setDetail(d);
+    }).catch(() => {});
+    return () => { active = false; };
   }, [selectedId]);
 
   const copyRaw = (txt: string) => {
@@ -206,17 +209,19 @@ export const InspectorPage: React.FC<Props> = ({ lang, config, privacyMask, init
                       </span>
                     )}
                   </div>
-                  <div className="text-[11px] font-mono text-slate-500 flex flex-wrap gap-3">
-                    <span>Provider: <b className="text-slate-300">{detail.provider_name}</b></span>
-                    <span>TTFT: {detail.ttft_ms}ms</span>
-                    <span>Total: {detail.duration_ms}ms</span>
-                    {detail.tps > 0 && <span>Speed: {detail.tps.toFixed(1)} tok/s</span>}
+                  <div className="text-[11px] font-mono text-slate-600 dark:text-slate-400 flex flex-wrap gap-3">
+                    <span>{lang === 'zh' ? '渠道：' : 'Provider: '}<b className="text-slate-900 dark:text-slate-200">{detail.provider_name}</b></span>
+                    <span>TTFT: <b className="text-slate-800 dark:text-slate-200">{detail.ttft_ms}ms</b></span>
+                    <span>{lang === 'zh' ? '耗时：' : 'Total: '}<b className="text-slate-800 dark:text-slate-200">{detail.duration_ms}ms</b></span>
+                    {detail.tps > 0 && <span>{lang === 'zh' ? '速度：' : 'Speed: '}<b className="text-slate-800 dark:text-slate-200">{detail.tps.toFixed(1)} tok/s</b></span>}
                   </div>
                 </div>
-                <div className="text-right font-mono">
-                  <div className="text-base font-bold text-emerald-500">{fmtCost(detail.cost_usd)}</div>
+                <div className="text-right font-mono shrink-0">
+                  <div className="text-base font-bold text-emerald-600 dark:text-emerald-400">{fmtCost(detail.cost_usd)}</div>
                   {detail.cache_saved_usd > 0 && (
-                    <div className="text-[10px] text-emerald-400">Saved {fmtCost(detail.cache_saved_usd)}</div>
+                    <div className="text-[10px] text-emerald-600 dark:text-emerald-400">
+                      {lang === 'zh' ? `缓存节省 ${fmtCost(detail.cache_saved_usd)}` : `Saved ${fmtCost(detail.cache_saved_usd)}`}
+                    </div>
                   )}
                 </div>
               </div>
@@ -224,12 +229,12 @@ export const InspectorPage: React.FC<Props> = ({ lang, config, privacyMask, init
               {/* Failover Trace Banner */}
               {detail.failover_trace && detail.failover_trace.length > 0 && (
                 <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-2.5 text-xs space-y-1">
-                  <div className="flex items-center gap-1.5 font-semibold text-amber-400">
+                  <div className="flex items-center gap-1.5 font-semibold text-amber-700 dark:text-amber-400">
                     <AlertTriangle className="w-3.5 h-3.5" />
                     {t(lang, 'failoverHappened')} ({detail.failover_trace.length} {t(lang, 'retries')})
                   </div>
                   {detail.failover_trace.map((att, i) => (
-                    <div key={i} className="font-mono text-[11px] text-amber-200/80">
+                    <div key={i} className="font-mono text-[11px] text-amber-900 dark:text-amber-200/90">
                       #{i + 1} {att.provider_name} → HTTP {att.status_code || 'NET'} ({att.duration_ms}ms) {att.error?.slice(0, 120)}
                     </div>
                   ))}
@@ -261,8 +266,8 @@ export const InspectorPage: React.FC<Props> = ({ lang, config, privacyMask, init
                       onClick={() => setTab(x.id as typeof tab)}
                       className={`px-3 py-2 text-xs font-medium border-b-2 transition ${
                         tab === x.id
-                          ? 'border-indigo-500 text-indigo-400'
-                          : 'border-transparent text-slate-500 hover:text-slate-300'
+                          ? 'border-blue-600 text-blue-600 dark:border-blue-400 dark:text-blue-400'
+                          : 'border-transparent text-slate-500 hover:text-slate-900 dark:hover:text-slate-200'
                       }`}
                     >
                       {x.label}
@@ -350,8 +355,10 @@ const ContextAnatomyBar: React.FC<{ detail: RequestDetail; lang: Lang }> = ({ de
   return (
     <div className="space-y-2 rounded-lg bg-slate-50 dark:bg-slate-900/60 border border-slate-200/70 dark:border-[#393b40] p-3 min-w-0">
       <div className="flex items-center justify-between text-[11px]">
-        <span className="font-medium text-slate-500">{t(lang, 'contextAnatomy')}</span>
-        <span className="font-mono text-slate-400">Total Ctx: {fmtTokens(rawSum)}</span>
+        <span className="font-medium text-slate-600 dark:text-slate-400">{t(lang, 'contextAnatomy')}</span>
+        <span className="font-mono text-slate-700 dark:text-slate-300 font-medium">
+          {lang === 'zh' ? '总上下文：' : 'Total Ctx: '}{fmtTokens(rawSum)}
+        </span>
       </div>
       <div className="h-3 w-full rounded-full overflow-hidden flex bg-slate-200 dark:bg-slate-800">
         {parts.map((p) =>
@@ -367,10 +374,10 @@ const ContextAnatomyBar: React.FC<{ detail: RequestDetail; lang: Lang }> = ({ de
       </div>
       <div className="flex flex-wrap gap-x-4 gap-y-1 text-[11px] font-mono">
         {parts.map((p) => (
-          <span key={p.key} className="inline-flex items-center gap-1.5 text-slate-400">
+          <span key={p.key} className="inline-flex items-center gap-1.5 text-slate-600 dark:text-slate-400">
             <i className={`w-2 h-2 rounded-full ${p.color}`} />
             <span className="font-sans">{p.label}:</span>
-            <b className="text-slate-200">{fmtTokens(p.val)}</b>
+            <b className="text-slate-900 dark:text-slate-100">{fmtTokens(p.val)}</b>
             <span className="text-slate-500">({((p.val / sum) * 100).toFixed(0)}%)</span>
           </span>
         ))}
@@ -407,7 +414,7 @@ const TimelineCard: React.FC<{ item: TimelineItem; privacyMask: boolean }> = ({ 
             {item.role === 'tool_result' && <Terminal className="w-2.5 h-2.5" />}
             {item.role}
           </span>
-          {item.name && <span className="font-mono text-xs text-slate-300 truncate">{item.name}</span>}
+          {item.name && <span className="font-mono text-xs font-medium text-slate-800 dark:text-slate-200 truncate">{item.name}</span>}
           {!open && (
             <span className="text-[11px] text-slate-500 truncate">
               {item.content.slice(0, 100).replace(/\s+/g, ' ')}

@@ -15,7 +15,8 @@ interface Props {
 }
 
 export const OverviewPage: React.FC<Props> = ({ lang, config, onNavigate, onConfigChanged, refreshTick }) => {
-  const [hours, setHours] = useState(168); // default 7D so users immediately see recent usage
+  const [hours, setHours] = useState(168); // default 7D; auto-expands to All if 7D is empty while history exists
+  const [autoExpanded, setAutoExpanded] = useState(false);
   const [profile, setProfile] = useState('');
   const [stats, setStats] = useState<OverviewStats | null>(null);
   const [importing, setImporting] = useState(false);
@@ -25,10 +26,26 @@ export const OverviewPage: React.FC<Props> = ({ lang, config, onNavigate, onConf
   useEffect(() => {
     let active = true;
     api.getOverview(hours, profile).then((res) => {
-      if (active) setStats(res);
+      if (!active) return;
+      if (!autoExpanded && hours === 168 && (res.total_requests ?? 0) === 0) {
+        api.getOverview(0, profile).then((allRes) => {
+          if (!active) return;
+          setAutoExpanded(true);
+          if ((allRes.total_requests ?? 0) > 0) {
+            setHours(0);
+            setStats(allRes);
+          } else {
+            setStats(res);
+          }
+        }).catch(() => {
+          if (active) setStats(res);
+        });
+        return;
+      }
+      setStats(res);
     }).catch(() => {});
     return () => { active = false; };
-  }, [hours, profile, refreshTick]);
+  }, [hours, profile, refreshTick, autoExpanded]);
 
   const handleImport = async () => {
     setImporting(true);
@@ -245,7 +262,7 @@ export const OverviewPage: React.FC<Props> = ({ lang, config, onNavigate, onConf
           ) : (
             <div className="space-y-2.5">
               {stats!.by_provider.map((p) => (
-                <div key={p.provider_id || p.provider_name} className="flex items-center justify-between text-xs border-b border-slate-100 dark:border-[#393b40]/60 pb-2 last:border-0">
+                <div key={`${p.provider_id}:${p.provider_name}`} className="flex items-center justify-between text-xs border-b border-slate-100 dark:border-[#393b40]/60 pb-2 last:border-0">
                   <div>
                     <div className="font-medium">{p.provider_name || 'Unknown'}</div>
                     <div className="text-[11px] text-slate-500 tabular-nums">

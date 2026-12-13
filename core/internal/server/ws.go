@@ -37,7 +37,9 @@ func NewWSHub() *WSHub {
 	return &WSHub{
 		clients: make(map[*wsClient]bool),
 		upgrader: websocket.Upgrader{
-			CheckOrigin: func(r *http.Request) bool { return true },
+			CheckOrigin: func(r *http.Request) bool {
+				return isAllowedLocalOrigin(r.Header.Get("Origin"))
+			},
 		},
 	}
 }

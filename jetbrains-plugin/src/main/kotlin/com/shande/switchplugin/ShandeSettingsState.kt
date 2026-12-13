@@ -15,7 +15,7 @@ class ShandeAppSettings : PersistentStateComponent<ShandeAppSettings.State> {
         var host: String = "127.0.0.1",
         var port: Int = 18765,
         var autoStart: Boolean = true,
-        var injectTerminalEnv: Boolean = true,
+        var injectTerminalEnv: Boolean = false,
         var language: String = if (Locale.getDefault().language.equals("zh", ignoreCase = true)) "zh" else "en",
         var customBinaryPath: String = ""
     )

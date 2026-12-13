@@ -15,6 +15,13 @@
     ]]></description>
 
     <change-notes><![CDATA[
+        <h3>0.2.4</h3>
+        <ul>
+            <li>Eliminated O(N^2) local session payload bloat (&gt;95% smaller SQLite DB, 10x faster startup) and fixed Codex SQLite cost inflation, double-counting on rollout prune, and raw XML/JSON session titles.</li>
+            <li>Made terminal env auto-injection opt-in (default OFF) so terminals are never hijacked before enabling Local Proxy Mode; Sidebar "Switch to Primary" now syncs Direct Mode client configs automatically.</li>
+            <li>Restricted localhost CORS/WebSocket origins to loopback, fixed active Codex TOML section detection &amp; escaping, fixed Claude Bearer auth import, and fixed cross-protocol SSE/cache accounting.</li>
+            <li>Fixed Light-mode contrast in Token Inspector &amp; Settings, Inspector deep-link preservation, and PyCharm EDT thread safety, synchronized daemon startup, disposal guards, and <code>ActionUpdateThread.BGT</code>.</li>
+        </ul>
         <h3>0.2.3</h3>
         <ul>
             <li>Fixed legacy <code>v0.1.0</code> zombie daemon upgrade: force-stops pre-0.2.0 <code>shande-core</code> processes that lacked <code>/api/v1/shutdown</code>, verifies post-upgrade version, and uses strict SemVer comparison so older IDEs never downgrade a newer daemon.</li>

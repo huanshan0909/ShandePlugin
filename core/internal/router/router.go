@@ -127,8 +127,10 @@ func (e *Engine) Resolve(profileSlug string, incomingProtocol config.Protocol, r
 
 	if forcedProviderID != "" {
 		if p, ok := provMap[forcedProviderID]; ok {
-			pool = append(pool, p)
-			seen[p.ID] = true
+			if p.Protocol == incomingProtocol || (policy.AllowCrossProtocol && incomingProtocol == config.ProtocolAnthropic && p.Protocol == config.ProtocolOpenAI) {
+				pool = append(pool, p)
+				seen[p.ID] = true
+			}
 		}
 	}
 

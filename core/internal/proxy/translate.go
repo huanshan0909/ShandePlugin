@@ -208,13 +208,20 @@ func TranslateOpenAIJSONToAnthropic(raw []byte, fallbackModel string) ([]byte, e
 
 	usage := map[string]any{"input_tokens": 0, "output_tokens": 0}
 	if u, ok := resp["usage"].(map[string]any); ok {
-		usage["input_tokens"] = u["prompt_tokens"]
-		usage["output_tokens"] = u["completion_tokens"]
+		promptTok := jsonInt64(u["prompt_tokens"])
+		var cachedTok int64
 		if details, ok := u["prompt_tokens_details"].(map[string]any); ok {
-			if cached, ok := details["cached_tokens"]; ok {
-				usage["cache_read_input_tokens"] = cached
+			cachedTok = jsonInt64(details["cached_tokens"])
+			if cachedTok > 0 {
+				usage["cache_read_input_tokens"] = cachedTok
 			}
 		}
+		uncached := promptTok - cachedTok
+		if uncached < 0 {
+			uncached = promptTok
+		}
+		usage["input_tokens"] = uncached
+		usage["output_tokens"] = jsonInt64(u["completion_tokens"])
 	}
 
 	out := map[string]any{
@@ -238,6 +245,8 @@ func StreamOpenAISSEToAnthropic(upstream io.Reader, clientW http.ResponseWriter,
 	nextBlockIdx := 0
 	textBlockIdx := -1
 	thinkBlockIdx := -1
+	thinkClosed := false
+	textClosed := false
 	toolBlockMap := map[int]int{}
 	stopReason := "end_turn"
 	var inTok, outTok, cacheReadTok int64
@@ -349,8 +358,9 @@ func StreamOpenAISSEToAnthropic(upstream io.Reader, clientW http.ResponseWriter,
 		}
 
 		if txt, ok := delta["content"].(string); ok && txt != "" {
-			if thinkBlockIdx >= 0 && textBlockIdx < 0 {
+			if thinkBlockIdx >= 0 && !thinkClosed {
 				_ = emit("content_block_stop", map[string]any{"type": "content_block_stop", "index": thinkBlockIdx})
+				thinkClosed = true
 			}
 			if textBlockIdx < 0 {
 				textBlockIdx = nextBlockIdx
@@ -371,6 +381,14 @@ func StreamOpenAISSEToAnthropic(upstream io.Reader, clientW http.ResponseWriter,
 		}
 
 		if tcs, ok := delta["tool_calls"].([]any); ok {
+			if thinkBlockIdx >= 0 && !thinkClosed {
+				_ = emit("content_block_stop", map[string]any{"type": "content_block_stop", "index": thinkBlockIdx})
+				thinkClosed = true
+			}
+			if textBlockIdx >= 0 && !textClosed {
+				_ = emit("content_block_stop", map[string]any{"type": "content_block_stop", "index": textBlockIdx})
+				textClosed = true
+			}
 			for _, rawTC := range tcs {
 				tc, _ := rawTC.(map[string]any)
 				oaiIdx := int(jsonInt64(tc["index"]))
@@ -412,7 +430,10 @@ func StreamOpenAISSEToAnthropic(upstream io.Reader, clientW http.ResponseWriter,
 	if !started {
 		_ = ensureStarted(fallbackModel)
 	}
-	if textBlockIdx >= 0 {
+	if thinkBlockIdx >= 0 && !thinkClosed {
+		_ = emit("content_block_stop", map[string]any{"type": "content_block_stop", "index": thinkBlockIdx})
+	}
+	if textBlockIdx >= 0 && !textClosed {
 		_ = emit("content_block_stop", map[string]any{"type": "content_block_stop", "index": textBlockIdx})
 	}
 	for _, bIdx := range toolBlockMap {

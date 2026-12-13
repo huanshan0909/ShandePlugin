@@ -2,6 +2,7 @@ package com.shande.switchplugin
 
 import com.intellij.icons.AllIcons
 import com.intellij.ide.BrowserUtil
+import com.intellij.openapi.actionSystem.ActionUpdateThread
 import com.intellij.openapi.actionSystem.AnAction
 import com.intellij.openapi.actionSystem.AnActionEvent
 import com.intellij.openapi.application.ApplicationManager
@@ -51,7 +52,10 @@ class ShandeToolWindowFactory : ToolWindowFactory, DumbAware {
                 if (ok) {
                     val url = buildUrl()
                     ApplicationManager.getApplication().invokeLater {
-                        browserRef?.loadURL(url)
+                        val b = browserRef
+                        if (!project.isDisposed && b != null && !b.isDisposed) {
+                            b.loadURL(url)
+                        }
                     }
                 }
             }
@@ -68,6 +72,7 @@ class ShandeToolWindowFactory : ToolWindowFactory, DumbAware {
             I18n.tr("重新加载 Shande Switch 控制台", "Reload Shande Switch dashboard"),
             AllIcons.Actions.Refresh
         ), DumbAware {
+            override fun getActionUpdateThread(): ActionUpdateThread = ActionUpdateThread.BGT
             override fun actionPerformed(e: AnActionEvent) {
                 reloadDashboard()
             }
@@ -78,6 +83,7 @@ class ShandeToolWindowFactory : ToolWindowFactory, DumbAware {
             I18n.tr("切换当前项目的 API 路由 Profile", "Switch routing profile for this project"),
             AllIcons.Actions.SwapPanels
         ), DumbAware {
+            override fun getActionUpdateThread(): ActionUpdateThread = ActionUpdateThread.BGT
             override fun actionPerformed(e: AnActionEvent) {
                 SwitchProfileAction.showProfilePicker(project) {
                     reloadDashboard()
@@ -90,6 +96,7 @@ class ShandeToolWindowFactory : ToolWindowFactory, DumbAware {
             I18n.tr("在中文和英文界面间切换", "Toggle Chinese / English UI"),
             AllIcons.General.Web
         ), DumbAware {
+            override fun getActionUpdateThread(): ActionUpdateThread = ActionUpdateThread.BGT
             override fun actionPerformed(e: AnActionEvent) {
                 val st = ShandeAppSettings.getInstance().state
                 val next = if (st.language == "zh") "en" else "zh"
@@ -97,7 +104,10 @@ class ShandeToolWindowFactory : ToolWindowFactory, DumbAware {
                 ApplicationManager.getApplication().executeOnPooledThread {
                     daemon.updateLanguage(next)
                     ApplicationManager.getApplication().invokeLater {
-                        browserRef?.loadURL(buildUrl())
+                        val b = browserRef
+                        if (!project.isDisposed && b != null && !b.isDisposed) {
+                            b.loadURL(buildUrl())
+                        }
                     }
                 }
             }
@@ -108,6 +118,7 @@ class ShandeToolWindowFactory : ToolWindowFactory, DumbAware {
             I18n.tr("在系统浏览器打开完整版 Token DevTools", "Open full-screen Token DevTools in system browser"),
             AllIcons.Ide.External_link_arrow
         ), DumbAware {
+            override fun getActionUpdateThread(): ActionUpdateThread = ActionUpdateThread.BGT
             override fun actionPerformed(e: AnActionEvent) {
                 ApplicationManager.getApplication().executeOnPooledThread {
                     daemon.ensureRunning()
@@ -162,7 +173,9 @@ class ShandeToolWindowFactory : ToolWindowFactory, DumbAware {
                             Thread.sleep(600)
                             daemon.ensureRunning()
                             ApplicationManager.getApplication().invokeLater {
-                                browser.loadURL(buildUrl())
+                                if (!project.isDisposed && !browser.isDisposed) {
+                                    browser.loadURL(buildUrl())
+                                }
                             }
                         }
                     }
@@ -171,13 +184,15 @@ class ShandeToolWindowFactory : ToolWindowFactory, DumbAware {
 
             // Secondary nudge after daemon confirms healthy (also refreshes if daemon was just upgraded)
             ApplicationManager.getApplication().executeOnPooledThread {
-                val (_, beforeVer) = daemon.checkHealth()
+                val (_, beforeVer, _) = daemon.checkHealth()
                 if (daemon.ensureRunning()) {
-                    val (_, afterVer) = daemon.checkHealth()
+                    val (_, afterVer, _) = daemon.checkHealth()
                     val upgraded = beforeVer != afterVer
                     Thread.sleep(250)
                     ApplicationManager.getApplication().invokeLater {
-                        if (upgraded || browser.cefBrowser.url.isNullOrBlank() || browser.cefBrowser.url == "about:blank") {
+                        if (!project.isDisposed && !browser.isDisposed &&
+                            (upgraded || browser.cefBrowser.url.isNullOrBlank() || browser.cefBrowser.url == "about:blank")
+                        ) {
                             browser.loadURL(buildUrl())
                         }
                     }

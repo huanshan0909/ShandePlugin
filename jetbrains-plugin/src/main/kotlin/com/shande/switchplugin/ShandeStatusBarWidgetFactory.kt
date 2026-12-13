@@ -29,6 +29,8 @@ class ShandeStatusBarWidget(private val project: Project) : StatusBarWidget, Sta
     private var poller: ScheduledFuture<*>? = null
     @Volatile
     private var cachedStatus = DaemonStatusSummary(false)
+    @Volatile
+    private var lastObservedDaemonProfile: String = ""
 
     override fun ID(): String = "ShandeSwitchStatusBar"
     override fun getPresentation(): StatusBarWidget.WidgetPresentation = this
@@ -54,7 +56,16 @@ class ShandeStatusBarWidget(private val project: Project) : StatusBarWidget, Sta
     }
 
     private fun refreshNow() {
-        cachedStatus = DaemonService.getInstance().fetchStatus()
+        if (project.isDisposed) return
+        val next = DaemonService.getInstance().fetchStatus()
+        cachedStatus = next
+        // Sync back if user switched active_profile inside the JCEF sidebar dropdown
+        if (next.online && next.activeProfile.isNotBlank()) {
+            if (lastObservedDaemonProfile.isNotBlank() && next.activeProfile != lastObservedDaemonProfile) {
+                ShandeProjectSettings.getInstance(project).state.profileSlug = next.activeProfile
+            }
+            lastObservedDaemonProfile = next.activeProfile
+        }
         statusBar?.updateWidget(ID())
     }
 
@@ -107,7 +118,9 @@ class ShandeStatusBarWidget(private val project: Project) : StatusBarWidget, Sta
                         BrowserUtil.browse("${daemon.baseUrl()}/?lang=${I18n.currentLang()}")
                     }
                     items[2] -> return doFinalStep {
-                        SwitchProfileAction.showProfilePicker(project) { refreshNow() }
+                        SwitchProfileAction.showProfilePicker(project) {
+                            ApplicationManager.getApplication().executeOnPooledThread { refreshNow() }
+                        }
                     }
                     items[3] -> {
                         val s = ShandeAppSettings.getInstance().state
@@ -136,7 +149,9 @@ class ShandeStatusBarWidget(private val project: Project) : StatusBarWidget, Sta
                         }
                     }
                     items[6] -> ApplicationManager.getApplication().executeOnPooledThread {
+                        daemon.forceStopRunningDaemon()
                         daemon.ensureRunning()
+                        ShandeProjectBus.getInstance(project).notifyRefresh()
                         refreshNow()
                     }
                 }

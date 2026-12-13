@@ -87,6 +87,8 @@ export const App: React.FC = () => {
   const [refreshing, setRefreshing] = useState(false);
   const [liveToast, setLiveToast] = useState('');
   const [coreVersion, setCoreVersion] = useState('');
+  const [connected, setConnected] = useState(false);
+  const [connError, setConnError] = useState(false);
 
   useEffect(() => {
     document.documentElement.classList.toggle('dark', dark);
@@ -105,13 +107,20 @@ export const App: React.FC = () => {
   };
 
   const loadConfig = async () => {
-    const [c, st] = await Promise.all([api.getConfig(), api.getStatus().catch(() => null)]);
-    setConfig(c);
-    if (st?.version) setCoreVersion(st.version);
-    if (!urlLang) {
-      setLang((c.language as Lang) || 'zh');
+    try {
+      const [c, st] = await Promise.all([api.getConfig(), api.getStatus().catch(() => null)]);
+      setConfig(c);
+      setConnected(true);
+      setConnError(false);
+      if (st?.version) setCoreVersion(st.version);
+      if (!urlLang) {
+        setLang((c.language as Lang) || 'zh');
+      }
+      setPrivacyMask(Boolean(c.privacy_mask));
+    } catch {
+      setConnected(false);
+      setConnError(true);
     }
-    setPrivacyMask(Boolean(c.privacy_mask));
   };
 
   const triggerManualRefresh = async () => {
@@ -128,7 +137,17 @@ export const App: React.FC = () => {
   useEffect(() => {
     const onMsg = (ev: MessageEvent) => {
       if (ev.data?.type === 'shande:theme') {
-        setDark(ev.data.theme !== 'light');
+        // Respect explicit user choice saved in localStorage; only apply host theme when user has not overridden
+        let hasUserPref = false;
+        try {
+          const pref = window.localStorage.getItem('shande_theme');
+          hasUserPref = pref === 'dark' || pref === 'light';
+        } catch {
+          // ignore
+        }
+        if (!hasUserPref) {
+          setDark(ev.data.theme !== 'light');
+        }
       } else if (ev.data?.type === 'shande:lang' && (ev.data.lang === 'zh' || ev.data.lang === 'en')) {
         setLang(ev.data.lang);
       } else if (ev.data?.type === 'shande:navigate' && ev.data.tab) {
@@ -239,8 +258,22 @@ export const App: React.FC = () => {
         <main className="flex-1 p-2 overflow-y-auto overflow-x-hidden">
           {!config ? (
             <div className="py-16 flex flex-col items-center justify-center gap-2 text-xs text-slate-500 text-center">
-              <div className="w-5 h-5 rounded-full border-2 border-indigo-500/30 border-t-indigo-500 animate-spin" />
-              <span>{t(lang, 'connecting')}</span>
+              {!connError ? (
+                <>
+                  <div className="w-5 h-5 rounded-full border-2 border-blue-500/30 border-t-blue-500 animate-spin" />
+                  <span>{t(lang, 'connecting')}</span>
+                </>
+              ) : (
+                <>
+                  <span className="text-rose-500">{lang === 'zh' ? '无法连接到 shande-core' : 'Cannot reach shande-core'}</span>
+                  <button
+                    onClick={() => loadConfig()}
+                    className="px-2.5 py-1 rounded-md bg-blue-600 text-white text-[11px] font-medium"
+                  >
+                    {lang === 'zh' ? '重试连接' : 'Retry'}
+                  </button>
+                </>
+              )}
             </div>
           ) : (
             <SidebarMode
@@ -274,8 +307,14 @@ export const App: React.FC = () => {
               v{coreVersion}
             </span>
           )}
-          <span className="hidden sm:inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-emerald-500/12 border border-emerald-500/20 text-emerald-500 text-[10px] font-medium whitespace-nowrap shrink-0">
-            {t(lang, 'liveConnected')}
+          <span
+            className={`hidden sm:inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full border text-[10px] font-medium whitespace-nowrap shrink-0 ${
+              connected
+                ? 'bg-emerald-500/12 border-emerald-500/20 text-emerald-600 dark:text-emerald-400'
+                : 'bg-rose-500/12 border-rose-500/20 text-rose-600 dark:text-rose-400'
+            }`}
+          >
+            {connected ? t(lang, 'liveConnected') : (lang === 'zh' ? '已断开' : 'Offline')}
           </span>
           {config && (
             <span className="hidden lg:inline font-mono text-[10px] text-slate-500 whitespace-nowrap">
@@ -378,8 +417,22 @@ export const App: React.FC = () => {
         <main className="flex-1 overflow-y-auto overflow-x-hidden p-3 sm:p-5 md:p-6 max-w-[1440px] w-full mx-auto">
           {!config ? (
             <div className="py-24 flex flex-col items-center justify-center gap-3 text-xs text-slate-500">
-              <div className="w-6 h-6 rounded-full border-2 border-indigo-500/30 border-t-indigo-500 animate-spin" />
-              <span>{t(lang, 'connecting')}</span>
+              {!connError ? (
+                <>
+                  <div className="w-6 h-6 rounded-full border-2 border-blue-500/30 border-t-blue-500 animate-spin" />
+                  <span>{t(lang, 'connecting')}</span>
+                </>
+              ) : (
+                <>
+                  <span className="text-rose-500">{lang === 'zh' ? '无法连接到本地 shande-core 服务' : 'Unable to connect to local shande-core daemon'}</span>
+                  <button
+                    onClick={() => loadConfig()}
+                    className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-medium"
+                  >
+                    {lang === 'zh' ? '重试连接' : 'Retry'}
+                  </button>
+                </>
+              )}
             </div>
           ) : tab === 'overview' ? (
             <OverviewPage

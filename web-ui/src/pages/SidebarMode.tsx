@@ -44,7 +44,7 @@ export const SidebarMode: React.FC<Props> = ({
   const [recent, setRecent] = useState<RequestRecord[]>([]);
   const [testing, setTesting] = useState<Record<string, { loading?: boolean; ok?: boolean; ms?: number }>>({});
   const [copiedEnv, setCopiedEnv] = useState(false);
-  const [toast, setToast] = useState('');
+  const [toast, setToast] = useState<{ msg: string; isError?: boolean } | null>(null);
 
   useEffect(() => {
     if (initialProfile) setProfileSlug(initialProfile);
@@ -80,9 +80,9 @@ export const SidebarMode: React.FC<Props> = ({
     };
   }, [rangeHours, refreshTick, autoExpanded]);
 
-  const showToast = (m: string) => {
-    setToast(m);
-    setTimeout(() => setToast(''), 2500);
+  const showToast = (msg: string, isError = false) => {
+    setToast({ msg, isError });
+    setTimeout(() => setToast(null), 2800);
   };
 
   const currentProfile = config.profiles.find((p) => p.slug === profileSlug) ?? config.profiles[0];
@@ -103,11 +103,15 @@ export const SidebarMode: React.FC<Props> = ({
 
   const handlePromote = async (providerId: string) => {
     try {
-      await api.promoteProvider(profileSlug, proto, providerId);
+      const res = await api.promoteProvider(profileSlug, proto, providerId, true);
       onConfigChanged();
-      showToast(lang === 'zh' ? '已切换为主力渠道' : 'Promoted to primary');
+      if (res.direct_synced) {
+        showToast(lang === 'zh' ? '已切换为主力（已同步直连配置）' : 'Promoted & synced direct config');
+      } else {
+        showToast(lang === 'zh' ? '已切换为主力渠道' : 'Promoted to primary');
+      }
     } catch (e: unknown) {
-      showToast(String(e));
+      showToast(e instanceof Error ? e.message : String(e), true);
     }
   };
 
@@ -117,7 +121,7 @@ export const SidebarMode: React.FC<Props> = ({
       onConfigChanged();
       showToast(!p.enabled ? t(lang, 'enabled') : t(lang, 'disabled'));
     } catch (e: unknown) {
-      showToast(String(e));
+      showToast(e instanceof Error ? e.message : String(e), true);
     }
   };
 
@@ -140,7 +144,7 @@ export const SidebarMode: React.FC<Props> = ({
       }
       onConfigChanged();
     } catch (e: unknown) {
-      showToast(String(e));
+      showToast(e instanceof Error ? e.message : String(e), true);
     }
   };
 
@@ -186,8 +190,14 @@ export const SidebarMode: React.FC<Props> = ({
       </div>
 
       {toast && (
-        <div className="px-2 py-1 rounded-md bg-emerald-500/15 border border-emerald-500/30 text-emerald-400 text-[10px] truncate">
-          {toast}
+        <div
+          className={`px-2 py-1 rounded-md border text-[10px] truncate ${
+            toast.isError
+              ? 'bg-rose-500/15 border-rose-500/30 text-rose-600 dark:text-rose-400'
+              : 'bg-emerald-500/15 border-emerald-500/30 text-emerald-700 dark:text-emerald-400'
+          }`}
+        >
+          {toast.msg}
         </div>
       )}
 
@@ -326,8 +336,8 @@ export const SidebarMode: React.FC<Props> = ({
                       onClick={() => handleToggleProvider(p)}
                       className={`p-1 rounded border shrink-0 ${
                         p.enabled
-                          ? 'border-emerald-500/30 text-emerald-500 bg-emerald-500/10'
-                          : 'border-slate-700 text-slate-500'
+                          ? 'border-emerald-500/30 text-emerald-600 dark:text-emerald-400 bg-emerald-500/10'
+                          : 'border-slate-300 dark:border-slate-700 text-slate-500'
                       }`}
                     >
                       <Power className="w-3 h-3" />
@@ -339,7 +349,7 @@ export const SidebarMode: React.FC<Props> = ({
                       <button
                         onClick={() => handleTest(p)}
                         disabled={tst?.loading}
-                        className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-slate-200 dark:border-slate-700 text-[10px] text-slate-400 hover:text-slate-200 whitespace-nowrap shrink-0"
+                        className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-slate-200 dark:border-slate-700 text-[10px] text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200 whitespace-nowrap shrink-0"
                       >
                         <Gauge className="w-2.5 h-2.5" />
                         {tst?.loading ? '...' : t(lang, 'testLatency')}

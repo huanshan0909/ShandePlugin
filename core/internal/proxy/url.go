@@ -36,9 +36,6 @@ func ApplyProviderAuth(dst http.Header, p config.Provider) {
 		if p.APIKey != "" {
 			dst.Set("x-api-key", p.APIKey)
 		}
-		if p.Protocol == config.ProtocolAnthropic && dst.Get("anthropic-version") == "" {
-			dst.Set("anthropic-version", "2023-06-01")
-		}
 	case config.AuthCustom:
 		hdr := strings.TrimSpace(p.CustomAuthHeader)
 		if hdr == "" {
@@ -55,6 +52,9 @@ func ApplyProviderAuth(dst http.Header, p config.Provider) {
 				dst.Set("Authorization", "Bearer "+p.APIKey)
 			}
 		}
+	}
+	if p.Protocol == config.ProtocolAnthropic && dst.Get("anthropic-version") == "" {
+		dst.Set("anthropic-version", "2023-06-01")
 	}
 
 	for k, v := range p.ExtraHeaders {

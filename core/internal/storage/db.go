@@ -9,6 +9,7 @@ import (
 	"io"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -17,7 +18,8 @@ import (
 )
 
 type Store struct {
-	db *sql.DB
+	db        *sql.DB
+	sessionMu sync.Mutex
 }
 
 type FailoverAttempt struct {
@@ -309,6 +311,9 @@ func (s *Store) resolveSession(profileSlug, clientType, fingerprint, title strin
 	if fingerprint == "" {
 		fingerprint = "anon"
 	}
+	s.sessionMu.Lock()
+	defer s.sessionMu.Unlock()
+
 	var existingID string
 	var err error
 	if enforceWindow {
@@ -347,6 +352,49 @@ func (s *Store) RequestExists(id string) bool {
 	var exists int
 	err := s.db.QueryRow(`SELECT 1 FROM requests WHERE id = ? LIMIT 1`, id).Scan(&exists)
 	return err == nil && exists == 1
+}
+
+// HasRequestsWithPrefixForFingerprint checks whether any requests matching an ID prefix (e.g. "codex-")
+// already exist for a given session fingerprint, preventing double-counting between JSONL and SQLite sources.
+func (s *Store) HasRequestsWithPrefixForFingerprint(profileSlug, fingerprint, idPrefix string) bool {
+	var exists int
+	err := s.db.QueryRow(
+		`SELECT 1 FROM requests r JOIN sessions s ON r.session_id = s.id
+		 WHERE s.profile_slug = ? AND s.fingerprint = ? AND r.id LIKE ? LIMIT 1`,
+		profileSlug, fingerprint, idPrefix+"%",
+	).Scan(&exists)
+	return err == nil && exists == 1
+}
+
+// DeleteRequest removes a single request & payload and recalculates its session aggregates.
+func (s *Store) DeleteRequest(id string) error {
+	var sid string
+	if err := s.db.QueryRow(`SELECT session_id FROM requests WHERE id = ?`, id).Scan(&sid); err != nil {
+		return nil
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	_, _ = tx.Exec(`DELETE FROM payloads WHERE request_id = ?`, id)
+	_, _ = tx.Exec(`DELETE FROM requests WHERE id = ?`, id)
+	if sid != "" {
+		_, _ = tx.Exec(`
+			UPDATE sessions SET
+				request_count = COALESCE((SELECT COUNT(*) FROM requests WHERE session_id = ?), 0),
+				total_input_tokens = COALESCE((SELECT SUM(input_tokens) FROM requests WHERE session_id = ?), 0),
+				total_output_tokens = COALESCE((SELECT SUM(output_tokens) FROM requests WHERE session_id = ?), 0),
+				total_cache_read_tokens = COALESCE((SELECT SUM(cache_read_tokens) FROM requests WHERE session_id = ?), 0),
+				total_cache_write_tokens = COALESCE((SELECT SUM(cache_write_tokens) FROM requests WHERE session_id = ?), 0),
+				total_reasoning_tokens = COALESCE((SELECT SUM(reasoning_tokens) FROM requests WHERE session_id = ?), 0),
+				total_cost_usd = COALESCE((SELECT SUM(cost_usd) FROM requests WHERE session_id = ?), 0),
+				total_cache_saved_usd = COALESCE((SELECT SUM(cache_saved_usd) FROM requests WHERE session_id = ?), 0)
+			WHERE id = ?`,
+			sid, sid, sid, sid, sid, sid, sid, sid, sid,
+		)
+	}
+	return tx.Commit()
 }
 
 // RecordRequestIfNotExists inserts a request idempotently (returns true if newly inserted).
@@ -770,15 +818,25 @@ func (s *Store) PruneOldPayloads(retentionDays, maxMB int) (int64, error) {
 	}
 	if maxMB > 0 {
 		limitBytes := int64(maxMB) * 1024 * 1024
-		var totalBytes int64
-		if err := s.db.QueryRow(`SELECT COALESCE(SUM(size_bytes), 0) FROM payloads`).Scan(&totalBytes); err == nil && totalBytes > limitBytes {
-			// Delete oldest 20% of payloads when cap exceeded
+		for i := 0; i < 6; i++ {
+			var totalBytes int64
+			if err := s.db.QueryRow(`SELECT COALESCE(SUM(size_bytes), 0) FROM payloads`).Scan(&totalBytes); err != nil || totalBytes <= limitBytes {
+				break
+			}
 			res, err := s.db.Exec(`DELETE FROM payloads WHERE request_id IN (SELECT request_id FROM payloads ORDER BY created_at ASC LIMIT (SELECT MAX(1, COUNT(*)/5) FROM payloads))`)
-			if err == nil {
-				n, _ := res.RowsAffected()
-				deleted += n
+			if err != nil {
+				break
+			}
+			n, _ := res.RowsAffected()
+			deleted += n
+			if n == 0 {
+				break
 			}
 		}
+	}
+	if deleted > 0 {
+		_, _ = s.db.Exec(`PRAGMA wal_checkpoint(TRUNCATE);`)
+		_, _ = s.db.Exec(`VACUUM;`)
 	}
 	return deleted, nil
 }

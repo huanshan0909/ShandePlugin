@@ -70,14 +70,30 @@ func main() {
 	}
 
 	daemonFile := filepath.Join(cfgMgr.DataDir(), "daemon.json")
+	myPID := os.Getpid()
 	writeDaemonInfo(daemonFile, host, port)
-	defer os.Remove(daemonFile)
+	defer func() {
+		if raw, err := os.ReadFile(daemonFile); err == nil {
+			var di config.DaemonInfo
+			if json.Unmarshal(raw, &di) == nil && di.PID == myPID {
+				_ = os.Remove(daemonFile)
+			}
+		}
+	}()
 
 	// Background payload retention janitor + local Codex/Claude session watcher
 	janitorCtx, janitorCancel := context.WithCancel(context.Background())
 	defer janitorCancel()
 	srv.StartBackground(janitorCtx)
 	go func() {
+		// Run an initial retention check shortly after startup so oversized DBs are pruned promptly
+		select {
+		case <-janitorCtx.Done():
+			return
+		case <-time.After(15 * time.Second):
+			c := cfgMgr.Get()
+			_, _ = store.PruneOldPayloads(c.RetentionDays, c.MaxPayloadMB)
+		}
 		ticker := time.NewTicker(30 * time.Minute)
 		defer ticker.Stop()
 		for {
@@ -126,7 +142,16 @@ func isHealthy(addr string) bool {
 		return false
 	}
 	defer resp.Body.Close()
-	return resp.StatusCode == http.StatusOK
+	if resp.StatusCode != http.StatusOK {
+		return false
+	}
+	var payload struct {
+		Service string `json:"service"`
+	}
+	if json.NewDecoder(resp.Body).Decode(&payload) != nil {
+		return false
+	}
+	return payload.Service == "shande-core"
 }
 
 func writeDaemonInfo(path, host string, port int) {

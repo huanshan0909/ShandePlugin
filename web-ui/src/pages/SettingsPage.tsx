@@ -22,9 +22,11 @@ export const SettingsPage: React.FC<Props> = ({ lang, config, privacyMask, refre
   const [envMap, setEnvMap] = useState<Record<string, string>>({});
   const [envMode, setEnvMode] = useState<'dotenv' | 'pwsh' | 'bash'>('dotenv');
   const [copied, setCopied] = useState(false);
-  const [msg, setMsg] = useState('');
+  const [msg, setMsg] = useState<{ text: string; isError?: boolean } | null>(null);
   const [retDays, setRetDays] = useState(config.retention_days);
   const [maxMB, setMaxMB] = useState(config.max_payload_mb);
+
+  const setBanner = (text: string, isError = false) => setMsg({ text, isError });
 
   const load = async () => {
     const [d, b] = await Promise.all([api.detectClients(), api.listBackups()]);
@@ -43,54 +45,74 @@ export const SettingsPage: React.FC<Props> = ({ lang, config, privacyMask, refre
   }, [syncProfile]);
 
   const handleImport = async () => {
-    const res = await api.importClients();
-    setMsg(res.imported.length > 0 ? `${t(lang, 'importSuccess')}${res.imported.length}` : t(lang, 'importNone'));
-    onConfigChanged();
-    await load();
+    try {
+      const res = await api.importClients();
+      setBanner(res.imported.length > 0 ? `${t(lang, 'importSuccess')}${res.imported.length}` : t(lang, 'importNone'));
+      onConfigChanged();
+      await load();
+    } catch (e: unknown) {
+      setBanner(e instanceof Error ? e.message : String(e), true);
+    }
   };
 
   const handleApply = async (client: 'claude-code' | 'codex') => {
-    const res = await api.applySync(client, syncProfile);
-    setMsg(`${t(lang, 'applySuccess')}${client} (${res.backup.id})`);
-    await load();
+    try {
+      const res = await api.applySync(client, syncProfile);
+      setBanner(`${t(lang, 'applySuccess')}${client} (${res.backup.id})`);
+      await load();
+    } catch (e: unknown) {
+      setBanner(e instanceof Error ? e.message : String(e), true);
+    }
   };
 
-  const handleApplyDirect = async (client: 'claude-code' | 'codex') => {
-    const pid = directProviderId[client];
+  const handleApplyDirect = async (client: 'claude-code' | 'codex', explicitPid?: string) => {
+    const pid = explicitPid || directProviderId[client];
     if (!pid) return;
-    const res = await api.applyDirectSync(client, pid);
-    setMsg(
-      lang === 'zh'
-        ? `已将真实上游 URL 写入 ${client}（直连模式，原配置已备份：${res.backup.id}）`
-        : `Applied direct upstream URL to ${client} (backup: ${res.backup.id})`
-    );
-    await load();
+    try {
+      const res = await api.applyDirectSync(client, pid);
+      setBanner(
+        lang === 'zh'
+          ? `已将真实上游 URL 写入 ${client}（直连模式，原配置已备份：${res.backup.id}）`
+          : `Applied direct upstream URL to ${client} (backup: ${res.backup.id})`
+      );
+      await load();
+    } catch (e: unknown) {
+      setBanner(e instanceof Error ? e.message : String(e), true);
+    }
   };
 
   const handleScanLocal = async () => {
     try {
       const res = await api.syncLocalWatch();
-      setMsg(
+      setBanner(
         lang === 'zh'
           ? `本地日志扫描完成：新增收录 ${res.ingested} 条 Codex / Claude Code 对话轮次`
           : `Local log scan complete: ingested ${res.ingested} new Codex / Claude Code turn(s)`
       );
       onDataChanged();
     } catch (e: unknown) {
-      setMsg(String(e));
+      setBanner(e instanceof Error ? e.message : String(e), true);
     }
   };
 
   const handleRollback = async (id: string) => {
-    await api.rollbackBackup(id);
-    setMsg(`${t(lang, 'rollbackSuccess')}${id}`);
-    await load();
+    try {
+      await api.rollbackBackup(id);
+      setBanner(`${t(lang, 'rollbackSuccess')}${id}`);
+      await load();
+    } catch (e: unknown) {
+      setBanner(e instanceof Error ? e.message : String(e), true);
+    }
   };
 
   const handleSaveRetention = async () => {
-    await api.updateConfig({ retention_days: retDays, max_payload_mb: maxMB });
-    onConfigChanged();
-    setMsg(t(lang, 'retentionSaved'));
+    try {
+      await api.updateConfig({ retention_days: retDays, max_payload_mb: maxMB });
+      onConfigChanged();
+      setBanner(t(lang, 'retentionSaved'));
+    } catch (e: unknown) {
+      setBanner(e instanceof Error ? e.message : String(e), true);
+    }
   };
 
   const renderEnvText = () => {
@@ -131,9 +153,15 @@ export const SettingsPage: React.FC<Props> = ({ lang, config, privacyMask, refre
       </div>
 
       {msg && (
-        <div className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 text-emerald-400 px-3 py-2 text-xs flex items-center gap-2">
+        <div
+          className={`rounded-lg border px-3 py-2 text-xs flex items-center gap-2 ${
+            msg.isError
+              ? 'border-rose-500/30 bg-rose-500/10 text-rose-600 dark:text-rose-400'
+              : 'border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400'
+          }`}
+        >
           <ShieldCheck className="w-4 h-4 shrink-0" />
-          <span>{msg}</span>
+          <span>{msg.text}</span>
         </div>
       )}
 
@@ -176,7 +204,9 @@ export const SettingsPage: React.FC<Props> = ({ lang, config, privacyMask, refre
               {c.exists ? (
                 <span
                   className={`px-2 py-0.5 rounded-full text-[10px] font-medium ${
-                    c.is_proxied ? 'bg-emerald-500/15 text-emerald-400' : 'bg-amber-500/15 text-amber-400'
+                    c.is_proxied
+                      ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-400'
+                      : 'bg-amber-500/15 text-amber-800 dark:text-amber-300'
                   }`}
                 >
                   {c.is_proxied ? t(lang, 'proxiedBadge') : t(lang, 'directBadge')}
@@ -204,17 +234,8 @@ export const SettingsPage: React.FC<Props> = ({ lang, config, privacyMask, refre
                   ))}
                 </select>
                 <button
-                  onClick={() => {
-                    if (!directProviderId[c.client] && selPid) {
-                      api.applyDirectSync(c.client, selPid).then((res) => {
-                        setMsg(lang === 'zh' ? `已直连切换 ${c.client}（备份：${res.backup.id}）` : `Applied direct switch (${res.backup.id})`);
-                        load();
-                      });
-                    } else {
-                      handleApplyDirect(c.client);
-                    }
-                  }}
-                  className="px-2.5 py-1.5 rounded-lg border border-emerald-500/40 bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-400 text-[11px] font-medium whitespace-nowrap transition"
+                  onClick={() => handleApplyDirect(c.client, selPid)}
+                  className="px-2.5 py-1.5 rounded-lg border border-emerald-500/40 bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-700 dark:text-emerald-400 text-[11px] font-medium whitespace-nowrap transition"
                 >
                   {lang === 'zh' ? '直连切换 (不改代理)' : 'Direct Switch'}
                 </button>
@@ -253,7 +274,7 @@ export const SettingsPage: React.FC<Props> = ({ lang, config, privacyMask, refre
             </div>
             <button
               onClick={copyEnv}
-              className="inline-flex items-center gap-1 rounded-lg border border-slate-700 px-2.5 py-1 text-xs hover:bg-slate-800"
+              className="inline-flex items-center gap-1 rounded-lg border border-slate-300 dark:border-slate-700 px-2.5 py-1 text-xs text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition"
             >
               {copied ? <Check className="w-3.5 h-3.5 text-emerald-500" /> : <Copy className="w-3.5 h-3.5" />}
               {copied ? t(lang, 'copied') : t(lang, 'copy')}
@@ -280,7 +301,7 @@ export const SettingsPage: React.FC<Props> = ({ lang, config, privacyMask, refre
                 </div>
                 <button
                   onClick={() => handleRollback(b.id)}
-                  className="inline-flex items-center gap-1 rounded-md border border-slate-700 px-2.5 py-1 text-[11px] hover:border-amber-400 hover:text-amber-400"
+                  className="inline-flex items-center gap-1 rounded-md border border-slate-300 dark:border-slate-700 px-2.5 py-1 text-[11px] text-slate-700 dark:text-slate-300 hover:border-amber-500 hover:text-amber-600 dark:hover:text-amber-400"
                 >
                   <RotateCcw className="w-3 h-3" />
                   {t(lang, 'rollback')}

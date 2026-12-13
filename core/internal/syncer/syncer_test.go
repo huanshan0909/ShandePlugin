@@ -41,4 +41,31 @@ trust_level = "trusted"
 	if strings.Count(out2, "[model_providers.shande]") != 1 {
 		t.Fatalf("expected exactly 1 [model_providers.shande] block, got:\n%s", out2)
 	}
+
+	// Verify active provider detection reads [model_providers.shande] (not first [model_providers.custom])
+	active, sec := parseCodexActiveProvider(out2)
+	if active != "shande" {
+		t.Fatalf("expected active provider shande, got %q", active)
+	}
+	if !strings.Contains(sec, "http://127.0.0.1:18765/p/work/openai/v1") {
+		t.Fatalf("expected active section body to contain shande URL, got:\n%s", sec)
+	}
+}
+
+func TestPatchCodexTomlPreservesSubtableAndEscapes(t *testing.T) {
+	orig := `model_provider = 'custom'
+
+[profiles.fast]
+model_provider = "keep_me"
+
+[model_providers.custom]
+base_url = "https://old.example.com/v1"
+`
+	out := patchCodexToml(orig, "shande_direct", `Relay "A" \ Test`, "https://new.example.com/v1", "sk-abc")
+	if !strings.Contains(out, `[profiles.fast]`+"\n"+`model_provider = "keep_me"`) {
+		t.Fatalf("sub-table [profiles.fast] model_provider was clobbered:\n%s", out)
+	}
+	if !strings.Contains(out, `name = "Relay \"A\" \\ Test"`) {
+		t.Fatalf("expected TOML string escaping in name:\n%s", out)
+	}
 }

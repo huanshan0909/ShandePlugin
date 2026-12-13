@@ -9,10 +9,12 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/shande/shande-switch/core/internal/config"
 	"github.com/shande/shande-switch/core/internal/inspector"
@@ -35,8 +37,9 @@ type Watcher struct {
 	store  *storage.Store
 	hub    Broadcaster
 
-	mu    sync.Mutex
-	files map[string]fileState
+	scanMu sync.Mutex
+	mu     sync.Mutex
+	files  map[string]fileState
 }
 
 func NewWatcher(cfgMgr *config.Manager, store *storage.Store, hub Broadcaster) *Watcher {
@@ -66,6 +69,9 @@ func (w *Watcher) Start(ctx context.Context) {
 
 // ScanNow scans recent Codex & Claude Code session logs (last 90 days) and returns how many new turns were ingested.
 func (w *Watcher) ScanNow() (int, error) {
+	w.scanMu.Lock()
+	defer w.scanMu.Unlock()
+
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return 0, err
@@ -227,8 +233,8 @@ func (w *Watcher) parseCodexFile(path string) int {
 			CreatedAt:        ts,
 		}
 
-		tlCopy := append([]inspector.TimelineItem{}, timeline...)
-		reqJSON, respJSON := buildSeparatedBodies(tlCopy, turnRespItems, rawPayload)
+		storedTL := compactTimelineForStorage(timeline)
+		reqJSON, respJSON := buildSeparatedBodies(timeline, turnRespItems, rawPayload)
 		turnRespItems = nil
 
 		payload := &storage.RequestPayload{
@@ -237,7 +243,7 @@ func (w *Watcher) parseCodexFile(path string) int {
 			RequestBody:     reqJSON,
 			ResponseHeaders: map[string]string{"X-Shande-Source": "codex-local-jsonl", "X-Model": modelName},
 			ResponseBody:    respJSON,
-			Timeline:        tlCopy,
+			Timeline:        storedTL,
 		}
 
 		if inserted, iErr := w.store.RecordRequestIfNotExists(rec, payload); iErr == nil && inserted {
@@ -507,6 +513,7 @@ func (w *Watcher) parseClaudeFile(path string) int {
 		costUSD, savedUSD := config.EstimateCost(ct.model, nil, cfg.PricingOverrides, usage.InputTokens, usage.OutputTokens, usage.CacheWriteTokens, usage.CacheReadTokens)
 
 		fullTL := append(append([]inspector.TimelineItem{}, ct.tlBefore...), ct.items...)
+		storedTL := compactTimelineForStorage(fullTL)
 		anatomy := buildAnatomyFromTimeline(ct.tlBefore, usage.EffectiveInputTokens())
 		reqJSON, respJSON := buildSeparatedBodies(ct.tlBefore, ct.items, ct.rawMsg)
 
@@ -546,7 +553,7 @@ func (w *Watcher) parseClaudeFile(path string) int {
 			RequestBody:     reqJSON,
 			ResponseHeaders: map[string]string{"X-Shande-Source": "claude-local-jsonl", "X-Model": ct.model},
 			ResponseBody:    respJSON,
-			Timeline:        fullTL,
+			Timeline:        storedTL,
 		}
 
 		if inserted, iErr := w.store.RecordRequestIfNotExists(rec, payload); iErr == nil && inserted {
@@ -559,26 +566,83 @@ func (w *Watcher) parseClaudeFile(path string) int {
 	return added
 }
 
+func truncateRunes(s string, max int) string {
+	r := []rune(s)
+	if len(r) <= max {
+		return s
+	}
+	return string(r[:max]) + "\n…(truncated)"
+}
+
+// compactTimelineForStorage caps stored timeline depth and per-item content length to prevent O(N^2) SQLite bloat
+// while preserving exact EstToken values for Token Inspector display.
+func compactTimelineForStorage(tl []inspector.TimelineItem) []inspector.TimelineItem {
+	const maxItems = 24
+	const maxItemRunes = 3500
+	var out []inspector.TimelineItem
+	start := 0
+	if len(tl) > maxItems {
+		elided := len(tl) - maxItems
+		var elidedTok int64
+		for i := 0; i < elided; i++ {
+			elidedTok += tl[i].EstToken
+		}
+		out = append(out, inspector.TimelineItem{
+			Role:     "system",
+			Name:     "history_summary",
+			Content:  fmt.Sprintf("... %d earlier context items elided to keep local DB compact (~%d tok; view earlier turns in Sessions tab)", elided, elidedTok),
+			EstToken: elidedTok,
+			Source:   "request",
+		})
+		start = elided
+	}
+	for i := start; i < len(tl); i++ {
+		it := tl[i]
+		it.Content = truncateRunes(it.Content, maxItemRunes)
+		out = append(out, it)
+	}
+	return out
+}
+
 func buildSeparatedBodies(inputTL []inspector.TimelineItem, respItems []inspector.TimelineItem, rawMeta map[string]any) (string, string) {
-	reqMsgs := make([]map[string]any, 0, len(inputTL))
+	// Store only a compact window of the latest input items in RequestBody (full turn timeline is in Timeline)
+	// so multi-turn agent loops do not cause O(N^2) SQLite bloat.
+	const maxReqMsgs = 8
+	filtered := make([]inspector.TimelineItem, 0, len(inputTL))
 	for _, it := range inputTL {
 		if it.Source == "response" && it.Role == "thinking" {
 			continue
 		}
+		filtered = append(filtered, it)
+	}
+	start := 0
+	if len(filtered) > maxReqMsgs {
+		start = len(filtered) - maxReqMsgs
+	}
+	reqMsgs := make([]map[string]any, 0, len(filtered)-start)
+	for i := start; i < len(filtered); i++ {
+		it := filtered[i]
 		reqMsgs = append(reqMsgs, map[string]any{
 			"role":       it.Role,
 			"name":       it.Name,
 			"est_tokens": it.EstToken,
-			"content":    it.Content,
+			"content":    truncateRunes(it.Content, 2000),
 		})
 	}
 	reqBytes, _ := json.MarshalIndent(map[string]any{
-		"source":   "local-session-log",
-		"messages": reqMsgs,
+		"source":                "local-session-log",
+		"total_context_items":   len(filtered),
+		"omitted_earlier_items": start,
+		"recent_messages":       reqMsgs,
 	}, "", "  ")
 
+	compactResp := make([]inspector.TimelineItem, 0, len(respItems))
+	for _, it := range respItems {
+		it.Content = truncateRunes(it.Content, 4000)
+		compactResp = append(compactResp, it)
+	}
 	respObj := map[string]any{
-		"output": respItems,
+		"output": compactResp,
 		"meta":   rawMeta,
 	}
 	respBytes, _ := json.MarshalIndent(respObj, "", "  ")
@@ -706,8 +770,37 @@ func parseTS(s string) time.Time {
 	return time.Now().UTC()
 }
 
+var (
+	reXMLBlocks = []*regexp.Regexp{
+		regexp.MustCompile(`(?is)<environment_context>.*?</environment_context>`),
+		regexp.MustCompile(`(?is)<system-reminder>.*?</system-reminder>`),
+		regexp.MustCompile(`(?is)<local-command-caveat>.*?</local-command-caveat>`),
+		regexp.MustCompile(`(?is)<command-name>.*?</command-name>`),
+		regexp.MustCompile(`(?is)<command-message>.*?</command-message>`),
+		regexp.MustCompile(`(?is)<command-args>.*?</command-args>`),
+		regexp.MustCompile(`(?is)<permissions\s+instructions>.*?</permissions\s+instructions>`),
+		regexp.MustCompile(`(?is)<instructions>.*?</instructions>`),
+		regexp.MustCompile(`(?is)<turn_aborted>.*?</turn_aborted>`),
+	}
+	reXMLTag = regexp.MustCompile(`(?is)</?(environment_context|system-reminder|local-command-caveat|command-name|command-message|command-args|permissions\s+instructions|instructions|turn_aborted|cwd|shell|current_date|timezone)[^>]*>`)
+)
+
 func cleanTitle(s string) string {
+	for _, re := range reXMLBlocks {
+		s = re.ReplaceAllString(s, " ")
+	}
+	s = reXMLTag.ReplaceAllString(s, " ")
 	s = strings.TrimSpace(strings.Join(strings.Fields(strings.ReplaceAll(s, "\n", " ")), " "))
+	// Require at least 2 meaningful letters/digits/CJK runes so punctuation-only inputs like "," are skipped
+	meaningful := 0
+	for _, r := range s {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			meaningful++
+		}
+	}
+	if meaningful < 2 {
+		return ""
+	}
 	r := []rune(s)
 	if len(r) > 80 {
 		return string(r[:80]) + "…"

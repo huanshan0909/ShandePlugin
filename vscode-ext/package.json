@@ -2,7 +2,7 @@
   "name": "shande-switch",
   "displayName": "Shande Switch — Multi-API Router & Token DevTools",
   "description": "All-in-one multi-API gateway, workspace-isolated router, failover manager, and DevTools-grade Token & Agent Session inspector for Claude Code, Codex, and custom API workflows.",
-  "version": "0.2.3",
+  "version": "0.2.4",
   "publisher": "huanshan0909",
   "license": "MIT",
   "icon": "media/icon.png",
@@ -157,8 +157,8 @@
         },
         "shandeSwitch.injectTerminalEnv": {
           "type": "boolean",
-          "default": true,
-          "description": "Inject ANTHROPIC_BASE_URL / OPENAI_BASE_URL and virtual profile keys into VS Code integrated terminals."
+          "default": false,
+          "description": "Opt-in: inject ANTHROPIC_BASE_URL / OPENAI_BASE_URL and virtual profile keys into VS Code integrated terminals (enable only when using Local Proxy Mode)."
         },
         "shandeSwitch.language": {
           "type": "string",

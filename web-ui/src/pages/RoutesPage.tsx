@@ -37,12 +37,22 @@ export const RoutesPage: React.FC<Props> = ({ lang, config, onConfigChanged }) =
   };
 
   const handleCreateProfile = async () => {
-    if (!newName.trim()) return;
+    const trimmed = newName.trim();
+    if (!trimmed) return;
     setErrMsg('');
+    const candidateSlug = trimmed.toLowerCase().replace(/[^a-z0-9-_]+/g, '-').replace(/^-+|-+$/g, '');
+    if (
+      config.profiles.some(
+        (p) => (candidateSlug && p.slug === candidateSlug) || p.name.trim().toLowerCase() === trimmed.toLowerCase()
+      )
+    ) {
+      setErrMsg(lang === 'zh' ? `环境「${trimmed}」已存在，请换一个名称。` : `Profile "${trimmed}" already exists.`);
+      return;
+    }
     try {
       const created = await api.saveProfile({
-        name: newName.trim(),
-        slug: newName.trim().toLowerCase().replace(/[^a-z0-9-_]+/g, '-').replace(/^-+|-+$/g, ''),
+        name: trimmed,
+        slug: candidateSlug,
         anthropic_route: {
           strategy: 'priority',
           provider_ids: config.providers.filter((p) => p.protocol === 'anthropic').map((p) => p.id),
@@ -95,7 +105,7 @@ export const RoutesPage: React.FC<Props> = ({ lang, config, onConfigChanged }) =
     if (slug === 'default') return;
     if (confirmDeleteSlug !== slug) {
       setConfirmDeleteSlug(slug);
-      setTimeout(() => setConfirmDeleteSlug((cur) => (cur === slug ? '' : cur)), 5000);
+      setTimeout(() => setConfirmDeleteSlug((cur) => (cur === slug ? '' : cur)), 8000);
       return;
     }
     setConfirmDeleteSlug('');
@@ -185,7 +195,7 @@ export const RoutesPage: React.FC<Props> = ({ lang, config, onConfigChanged }) =
                 ) : (
                   <button
                     onClick={() => handleSetActive(draft.slug)}
-                    className="px-2 py-0.5 rounded-full border border-slate-700 text-[10px] hover:border-amber-400 hover:text-amber-400"
+                    className="px-2 py-0.5 rounded-full border border-slate-300 dark:border-slate-700 text-slate-600 dark:text-slate-300 text-[10px] hover:border-amber-500 hover:text-amber-600 dark:hover:text-amber-400"
                   >
                     {t(lang, 'setActive')}
                   </button>

@@ -29,7 +29,11 @@ export const SessionsPage: React.FC<Props> = ({ lang, refreshTick, onInspectRequ
       setDetail(null);
       return;
     }
-    api.getSessionDetail(selectedId).then(setDetail).catch(() => {});
+    let active = true;
+    api.getSessionDetail(selectedId).then((d) => {
+      if (active) setDetail(d);
+    }).catch(() => {});
+    return () => { active = false; };
   }, [selectedId, refreshTick]);
 
   const turns = detail?.turns ?? [];
@@ -89,9 +93,9 @@ export const SessionsPage: React.FC<Props> = ({ lang, refreshTick, onInspectRequ
             </div>
           ) : (
             <>
-              <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-100 dark:border-[#393b40] pb-3">
-                <div className="space-y-1 min-w-0">
-                  <div className="font-semibold text-sm">{detail.title}</div>
+              <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3 border-b border-slate-100 dark:border-[#393b40] pb-3">
+                <div className="space-y-1 flex-1 min-w-0">
+                  <div className="font-semibold text-sm break-words">{detail.title}</div>
                   <div className="flex flex-wrap gap-2 text-[11px] font-mono text-slate-500">
                     <span>{detail.client_type}</span>
                     <span>· profile:{detail.profile_slug}</span>
@@ -99,8 +103,8 @@ export const SessionsPage: React.FC<Props> = ({ lang, refreshTick, onInspectRequ
                     <span>· {t(lang, 'maxContext')}: {fmtTokens(detail.max_context_tokens)}</span>
                   </div>
                 </div>
-                <div className="text-right font-mono">
-                  <div className="text-base font-bold text-emerald-500">{fmtCost(detail.total_cost_usd)}</div>
+                <div className="sm:text-right font-mono shrink-0">
+                  <div className="text-base font-bold text-emerald-600 dark:text-emerald-400">{fmtCost(detail.total_cost_usd)}</div>
                   <div className="text-[11px] text-slate-500">{t(lang, 'cacheSaved')}: {fmtCost(detail.total_cache_saved_usd)}</div>
                 </div>
               </div>

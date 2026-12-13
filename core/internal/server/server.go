@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"io/fs"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -18,7 +19,7 @@ import (
 	"github.com/shande/shande-switch/core/ui"
 )
 
-const CoreVersion = "0.2.3"
+const CoreVersion = "0.2.4"
 
 type Server struct {
 	cfgMgr     *config.Manager
@@ -53,7 +54,9 @@ func New(cfgMgr *config.Manager, store *storage.Store) *Server {
 	}
 
 	cfgMgr.OnChange(func(c config.AppConfig) {
-		hub.Broadcast("config_updated", cfgMgr.GetMasked())
+		masked := cfgMgr.GetMasked()
+		masked.Host, masked.Port = s.effectiveAddr(masked)
+		hub.Broadcast("config_updated", masked)
 	})
 	return s
 }
@@ -252,7 +255,15 @@ func (s *Server) handleConfig(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusInternalServerError, err.Error())
 			return
 		}
-		writeJSON(w, http.StatusOK, s.cfgMgr.GetMasked())
+		if patch.RetentionDays != nil || patch.MaxPayloadMB != nil {
+			cur := s.cfgMgr.Get()
+			go func(days, mb int) {
+				_, _ = s.store.PruneOldPayloads(days, mb)
+			}(cur.RetentionDays, cur.MaxPayloadMB)
+		}
+		out := s.cfgMgr.GetMasked()
+		out.Host, out.Port = s.effectiveAddr(out)
+		writeJSON(w, http.StatusOK, out)
 	default:
 		w.WriteHeader(http.StatusMethodNotAllowed)
 	}
@@ -449,6 +460,7 @@ func (s *Server) promoteProviderInProfile(w http.ResponseWriter, r *http.Request
 	var body struct {
 		Protocol   config.Protocol `json:"protocol"`
 		ProviderID string          `json:"provider_id"`
+		SyncDirect bool            `json:"sync_direct"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
@@ -483,7 +495,28 @@ func (s *Server) promoteProviderInProfile(w http.ResponseWriter, r *http.Request
 		return
 	}
 	s.router.ClearCooldown(body.ProviderID)
-	writeJSON(w, http.StatusOK, saved)
+
+	// When requested by UI ("Switch to Primary") and the local CLI/extension is in Direct Mode (not proxied),
+	// also sync the promoted provider directly into ~/.claude/settings.json or ~/.codex/config.toml.
+	directSynced := false
+	targetClient := "claude-code"
+	if body.Protocol == config.ProtocolOpenAI {
+		targetClient = "codex"
+	}
+	if body.SyncDirect {
+		for _, c := range s.syncer.Detect() {
+			if c.Client == targetClient && c.Exists && !c.IsProxied {
+				if _, syncErr := s.syncer.ApplyDirectProvider(targetClient, body.ProviderID); syncErr == nil {
+					directSynced = true
+				}
+			}
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"profile":       saved,
+		"direct_synced": directSynced,
+		"client":        targetClient,
+	})
 }
 
 func (s *Server) handleOverviewStats(w http.ResponseWriter, r *http.Request) {
@@ -674,11 +707,41 @@ func (s *Server) handleLocalWatchSync(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "ingested": n})
 }
 
+func isAllowedLocalOrigin(origin string) bool {
+	if origin == "" {
+		return true
+	}
+	if strings.HasPrefix(origin, "vscode-webview://") {
+		return true
+	}
+	u, err := url.Parse(origin)
+	if err != nil {
+		return false
+	}
+	if u.Scheme != "http" && u.Scheme != "https" {
+		return false
+	}
+	host := strings.ToLower(u.Hostname())
+	return host == "127.0.0.1" || host == "localhost" || host == "::1"
+}
+
 func withCORS(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Access-Control-Allow-Origin", "*")
-		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
-		w.Header().Set("Access-Control-Allow-Headers", "*")
+		origin := r.Header.Get("Origin")
+		if origin != "" {
+			if !isAllowedLocalOrigin(origin) {
+				// Block cross-site requests from arbitrary public websites to localhost control plane
+				if strings.HasPrefix(r.URL.Path, "/api/") {
+					writeErr(w, http.StatusForbidden, "forbidden origin")
+					return
+				}
+			} else {
+				w.Header().Set("Access-Control-Allow-Origin", origin)
+				w.Header().Set("Vary", "Origin")
+				w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
+				w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Api-Key")
+			}
+		}
 		if r.Method == http.MethodOptions {
 			w.WriteHeader(http.StatusNoContent)
 			return
