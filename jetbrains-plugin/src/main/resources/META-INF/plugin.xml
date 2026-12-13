@@ -15,6 +15,11 @@
     ]]></description>
 
     <change-notes><![CDATA[
+        <h3>0.2.2</h3>
+        <ul>
+            <li>Added direct read-only SQLite watcher for VS Code Codex threads (<code>~/.codex/state_5.sqlite</code> &amp; <code>thread_history_1.sqlite</code>) so all VS Code Codex conversations and tokens appear even when <code>.jsonl</code> rollouts are pruned.</li>
+            <li>Auto-activates compact IDE SidebarMode whenever embedded in any narrow panel (&lt; 680px), guaranteeing zero web-layout clutter even on older VS Code hosts.</li>
+        </ul>
         <h3>0.2.1</h3>
         <ul>
             <li>Strict protocol filtering in Sidebar Quick Switcher (Anthropic tab shows only Anthropic providers; OpenAI/Codex tab shows only OpenAI providers).</li>

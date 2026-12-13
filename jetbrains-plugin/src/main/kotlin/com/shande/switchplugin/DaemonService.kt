@@ -204,7 +204,7 @@ class DaemonService {
     }
 
     companion object {
-        const val EXPECTED_CORE_VERSION = "0.2.1"
+        const val EXPECTED_CORE_VERSION = "0.2.2"
 
         fun getInstance(): DaemonService =
             ApplicationManager.getApplication().getService(DaemonService::class.java)

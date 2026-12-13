@@ -53,7 +53,19 @@ const BrandMark: React.FC<{ size?: number }> = ({ size = 22 }) => (
 export const App: React.FC = () => {
   const params = new URLSearchParams(window.location.search);
   const isEmbed = params.get('embed') === '1';
-  const isSidebarMode = params.get('mode') === 'sidebar';
+  const explicitMode = params.get('mode');
+  const [viewportWidth, setViewportWidth] = useState(() =>
+    typeof window !== 'undefined' ? window.innerWidth : 1280
+  );
+  useEffect(() => {
+    const onResize = () => setViewportWidth(window.innerWidth);
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
+  // Automatically switch to dedicated SidebarMode whenever embedded in any narrow IDE panel (< 680px),
+  // even if an older IDE extension shell did not explicitly pass ?mode=sidebar!
+  const isSidebarMode =
+    explicitMode === 'sidebar' || (isEmbed && explicitMode !== 'full' && viewportWidth < 680);
   const savedTheme = typeof window !== 'undefined' ? window.localStorage.getItem('shande_theme') : null;
   const paramTheme = params.get('theme');
   const initialTheme = savedTheme === 'dark' || savedTheme === 'light'

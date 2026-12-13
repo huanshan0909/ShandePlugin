@@ -75,6 +75,7 @@ func (w *Watcher) ScanNow() (int, error) {
 
 	added += w.scanTree(filepath.Join(home, ".codex", "sessions"), cutoff, w.parseCodexFile)
 	added += w.scanTree(filepath.Join(home, ".codex", "archived_sessions"), cutoff, w.parseCodexFile)
+	added += w.scanCodexSQLite(filepath.Join(home, ".codex"), cutoff)
 	added += w.scanTree(filepath.Join(home, ".claude", "projects"), cutoff, w.parseClaudeFile)
 
 	return added, nil

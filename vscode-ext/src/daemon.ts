@@ -27,7 +27,7 @@ export interface ProfileSummary {
   description?: string;
 }
 
-export const EXPECTED_CORE_VERSION = '0.2.1';
+export const EXPECTED_CORE_VERSION = '0.2.2';
 
 export class DaemonManager {
   private readonly extPath: string;

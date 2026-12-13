@@ -18,7 +18,7 @@ import (
 	"github.com/shande/shande-switch/core/ui"
 )
 
-const CoreVersion = "0.2.1"
+const CoreVersion = "0.2.2"
 
 type Server struct {
 	cfgMgr     *config.Manager

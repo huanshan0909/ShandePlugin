@@ -1,0 +1,422 @@
+package localwatch
+
+import (
+	"database/sql"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/shande/shande-switch/core/internal/config"
+	"github.com/shande/shande-switch/core/internal/inspector"
+	"github.com/shande/shande-switch/core/internal/storage"
+)
+
+// scanCodexSQLite reads ~/.codex/state_5.sqlite + ~/.codex/thread_history_1.sqlite in read-only mode
+// to capture VS Code Codex Extension / Codex Desktop threads whose .jsonl rollout files were pruned or not written.
+func (w *Watcher) scanCodexSQLite(codexDir string, cutoff time.Time) int {
+	statePath := filepath.Join(codexDir, "state_5.sqlite")
+	histPath := filepath.Join(codexDir, "thread_history_1.sqlite")
+
+	fi, err := os.Stat(statePath)
+	if err != nil || fi.Size() == 0 {
+		return 0
+	}
+	w.mu.Lock()
+	prev, seen := w.files[statePath]
+	w.mu.Unlock()
+	if seen && prev.size == fi.Size() && prev.modTime == fi.ModTime().UnixNano() {
+		return 0
+	}
+
+	stateDSN := fmt.Sprintf("file:%s?mode=ro&_pragma=busy_timeout(2000)", filepath.ToSlash(statePath))
+	stateDB, err := sql.Open("sqlite", stateDSN)
+	if err != nil {
+		return 0
+	}
+	defer stateDB.Close()
+
+	var histDB *sql.DB
+	if _, hErr := os.Stat(histPath); hErr == nil {
+		histDSN := fmt.Sprintf("file:%s?mode=ro&_pragma=busy_timeout(2000)", filepath.ToSlash(histPath))
+		if db, oErr := sql.Open("sqlite", histDSN); oErr == nil {
+			histDB = db
+			defer histDB.Close()
+		}
+	}
+
+	cutoffUnix := cutoff.Unix()
+	rows, err := stateDB.Query(`
+		SELECT id, rollout_path, created_at, updated_at, source, model_provider, COALESCE(model, ''), title, tokens_used
+		FROM threads
+		WHERE tokens_used > 0 AND updated_at >= ?
+		ORDER BY updated_at DESC
+		LIMIT 80
+	`, cutoffUnix)
+	if err != nil {
+		return 0
+	}
+	defer rows.Close()
+
+	type threadRow struct {
+		id            string
+		rolloutPath   string
+		createdAt     int64
+		updatedAt     int64
+		source        string
+		modelProvider string
+		model         string
+		title         string
+		tokensUsed    int64
+	}
+	var threads []threadRow
+	for rows.Next() {
+		var tr threadRow
+		if rows.Scan(&tr.id, &tr.rolloutPath, &tr.createdAt, &tr.updatedAt, &tr.source, &tr.modelProvider, &tr.model, &tr.title, &tr.tokensUsed) == nil {
+			threads = append(threads, tr)
+		}
+	}
+
+	cfg := w.cfgMgr.Get()
+	added := 0
+
+	for _, tr := range threads {
+		// Skip threads whose rollout JSONL still exists on disk and was already ingested with exact per-turn usage
+		if tr.rolloutPath != "" {
+			if st, sErr := os.Stat(tr.rolloutPath); sErr == nil && st.Size() > 0 {
+				continue
+			}
+		}
+
+		model := tr.model
+		if model == "" {
+			model = "codex"
+		}
+		provLabel := "Codex VS Code"
+		if tr.modelProvider != "" {
+			provLabel = fmt.Sprintf("Codex (%s/%s)", tr.source, tr.modelProvider)
+		}
+		title := cleanTitle(tr.title)
+		if title == "" {
+			title = "Codex " + tr.id[:minInt(8, len(tr.id))]
+		}
+
+		// Load turns + items from thread_history_1.sqlite if available
+		turns := loadCodexSQLiteTurns(histDB, tr.id)
+		if len(turns) == 0 {
+			// Fallback: single summary record for threads whose history items are absent
+			reqID := "codexdb-" + shortHash(tr.id+"|summary")
+			if w.store.RequestExists(reqID) {
+				continue
+			}
+			ts := time.Unix(tr.updatedAt, 0).UTC()
+			sid, _ := w.store.ResolveExactSession("default", "codex", "codex-"+shortHash(tr.id), title, ts)
+			inTok := int64(float64(tr.tokensUsed) * 0.88)
+			outTok := tr.tokensUsed - inTok
+			costUSD, _ := config.EstimateCost(model, nil, cfg.PricingOverrides, inTok, outTok, 0, 0)
+			rec := storage.RequestRecord{
+				ID:             reqID,
+				SessionID:      sid,
+				ProfileSlug:    "default",
+				ClientType:     "codex",
+				ProtocolIn:     "openai",
+				ProtocolOut:    "openai",
+				ProviderID:     "local-codex-db",
+				ProviderName:   provLabel,
+				ModelRequested: model,
+				ModelActual:    model,
+				Endpoint:       "local://codex/state_sqlite",
+				StatusCode:     200,
+				Stream:         true,
+				InputTokens:    inTok,
+				OutputTokens:   outTok,
+				TotalTokens:    tr.tokensUsed,
+				CostUSD:        costUSD,
+				CtxCurrentTokens: inTok,
+				CreatedAt:      ts,
+			}
+			tl := []inspector.TimelineItem{{Role: "user", Content: title, EstToken: inspector.EstimateTextTokens(title), Source: "request"}}
+			if ins, iErr := w.store.RecordRequestIfNotExists(rec, &storage.RequestPayload{
+				RequestID:       reqID,
+				RequestHeaders:  map[string]string{"X-Shande-Source": "codex-state-sqlite", "X-Codex-Source": tr.source},
+				RequestBody:     fmt.Sprintf(`{"thread_id":%q,"title":%q,"tokens_used":%d}`, tr.id, title, tr.tokensUsed),
+				ResponseHeaders: map[string]string{"X-Shande-Source": "codex-state-sqlite"},
+				ResponseBody:    fmt.Sprintf(`{"tokens_used":%d}`, tr.tokensUsed),
+				Timeline:        tl,
+			}); iErr == nil && ins {
+				added++
+				if w.hub != nil {
+					w.hub.Broadcast("request_completed", rec)
+				}
+			}
+			continue
+		}
+
+		// Distribute thread total tokens proportionally across turns using item weights
+		var totalWeight int64
+		turnWeights := make([]int64, len(turns))
+		var cumulativeTL []inspector.TimelineItem
+
+		for i, tn := range turns {
+			var wEst int64 = 100
+			for _, it := range tn.items {
+				wEst += it.EstToken
+			}
+			// Earlier context grows with each turn
+			turnWeights[i] = wEst + int64(i)*250
+			totalWeight += turnWeights[i]
+		}
+		if totalWeight <= 0 {
+			totalWeight = int64(len(turns))
+		}
+
+		for i, tn := range turns {
+			var turnReqItems, turnRespItems []inspector.TimelineItem
+			var reqEst, respEst int64
+			for _, it := range tn.items {
+				if it.Source == "response" {
+					turnRespItems = append(turnRespItems, it)
+					respEst += it.EstToken
+				} else {
+					turnReqItems = append(turnReqItems, it)
+					reqEst += it.EstToken
+				}
+			}
+			inputSnapshot := append(append([]inspector.TimelineItem{}, cumulativeTL...), turnReqItems...)
+			fullTL := append(append([]inspector.TimelineItem{}, inputSnapshot...), turnRespItems...)
+			cumulativeTL = fullTL
+
+			reqID := "codexdb-" + shortHash(tr.id+"|"+tn.turnID)
+			if w.store.RequestExists(reqID) {
+				continue
+			}
+
+			turnTotal := int64(float64(tr.tokensUsed) * (float64(turnWeights[i]) / float64(totalWeight)))
+			if turnTotal < 1 {
+				turnTotal = 1
+			}
+			outRatio := 0.12
+			if reqEst+respEst > 0 {
+				r := float64(respEst) / float64(reqEst+respEst+int64(i)*400)
+				if r > 0.02 && r < 0.6 {
+					outRatio = r
+				}
+			}
+			outTok := int64(float64(turnTotal) * outRatio)
+			if outTok < 1 && len(turnRespItems) > 0 {
+				outTok = 1
+			}
+			inTok := turnTotal - outTok
+			if inTok < 0 {
+				inTok = 0
+			}
+			var reasonTok int64
+			for _, it := range turnRespItems {
+				if it.Role == "thinking" {
+					reasonTok += it.EstToken
+				}
+			}
+
+			ts := time.Unix(tr.updatedAt, 0).UTC()
+			if tn.startedAt > 0 {
+				if tn.startedAt > 1e12 {
+					ts = time.UnixMilli(tn.startedAt).UTC()
+				} else {
+					ts = time.Unix(tn.startedAt, 0).UTC()
+				}
+			}
+
+			sid, _ := w.store.ResolveExactSession("default", "codex", "codex-"+shortHash(tr.id), title, ts)
+			costUSD, _ := config.EstimateCost(model, nil, cfg.PricingOverrides, inTok, outTok, 0, 0)
+			anatomy := buildAnatomyFromTimeline(inputSnapshot, inTok)
+			reqJSON, respJSON := buildSeparatedBodies(inputSnapshot, turnRespItems, map[string]any{
+				"thread_id":   tr.id,
+				"turn_id":     tn.turnID,
+				"source":      tr.source,
+				"duration_ms": tn.durationMs,
+			})
+
+			rec := storage.RequestRecord{
+				ID:               reqID,
+				SessionID:        sid,
+				ProfileSlug:      "default",
+				ClientType:       "codex",
+				ProtocolIn:       "openai",
+				ProtocolOut:      "openai",
+				ProviderID:       "local-codex-db",
+				ProviderName:     provLabel,
+				ModelRequested:   model,
+				ModelActual:      model,
+				Endpoint:         "local://codex/thread_history",
+				StatusCode:       200,
+				Stream:           true,
+				DurationMs:       tn.durationMs,
+				InputTokens:      inTok,
+				OutputTokens:     outTok,
+				ReasoningTokens:  reasonTok,
+				TotalTokens:      turnTotal,
+				CostUSD:          costUSD,
+				CtxSystemTokens:  anatomy.SystemTokens,
+				CtxToolsTokens:   anatomy.ToolsTokens,
+				CtxHistoryTokens: anatomy.HistoryTokens,
+				CtxCurrentTokens: anatomy.CurrentTokens,
+				CreatedAt:        ts,
+			}
+
+			payload := &storage.RequestPayload{
+				RequestID:       reqID,
+				RequestHeaders:  map[string]string{"X-Shande-Source": "codex-thread-history-sqlite", "X-Codex-Source": tr.source},
+				RequestBody:     reqJSON,
+				ResponseHeaders: map[string]string{"X-Shande-Source": "codex-thread-history-sqlite", "X-Model": model},
+				ResponseBody:    respJSON,
+				Timeline:        fullTL,
+			}
+
+			if ins, iErr := w.store.RecordRequestIfNotExists(rec, payload); iErr == nil && ins {
+				added++
+				if w.hub != nil {
+					w.hub.Broadcast("request_completed", rec)
+				}
+			}
+		}
+	}
+
+	w.mu.Lock()
+	w.files[statePath] = fileState{size: fi.Size(), modTime: fi.ModTime().UnixNano()}
+	w.mu.Unlock()
+	return added
+}
+
+type codexSQLiteTurn struct {
+	turnID     string
+	startedAt  int64
+	durationMs int64
+	items      []inspector.TimelineItem
+}
+
+func loadCodexSQLiteTurns(histDB *sql.DB, threadID string) []codexSQLiteTurn {
+	if histDB == nil {
+		return nil
+	}
+	tRows, err := histDB.Query(`
+		SELECT turn_id, COALESCE(started_at, 0), COALESCE(duration_ms, 0)
+		FROM thread_turns
+		WHERE thread_id = ?
+		ORDER BY rollout_ordinal ASC
+	`, threadID)
+	if err != nil {
+		return nil
+	}
+	defer tRows.Close()
+
+	var turns []codexSQLiteTurn
+	idxByTurn := map[string]int{}
+	for tRows.Next() {
+		var tn codexSQLiteTurn
+		if tRows.Scan(&tn.turnID, &tn.startedAt, &tn.durationMs) == nil {
+			idxByTurn[tn.turnID] = len(turns)
+			turns = append(turns, tn)
+		}
+	}
+	if len(turns) == 0 {
+		return nil
+	}
+
+	iRows, err := histDB.Query(`
+		SELECT turn_id, item_type, item_json
+		FROM thread_items
+		WHERE thread_id = ?
+		ORDER BY rollout_ordinal ASC, created_at_ms ASC
+	`, threadID)
+	if err != nil {
+		return turns
+	}
+	defer iRows.Close()
+
+	for iRows.Next() {
+		var turnID, itemType, itemJSON string
+		if iRows.Scan(&turnID, &itemType, &itemJSON) != nil {
+			continue
+		}
+		idx, ok := idxByTurn[turnID]
+		if !ok {
+			continue
+		}
+		parsed := parseCodexHistoryItem(itemType, itemJSON)
+		if len(parsed) > 0 {
+			turns[idx].items = append(turns[idx].items, parsed...)
+		}
+	}
+	return turns
+}
+
+func parseCodexHistoryItem(itemType, rawJSON string) []inspector.TimelineItem {
+	var obj map[string]any
+	if json.Unmarshal([]byte(rawJSON), &obj) != nil {
+		return nil
+	}
+	switch itemType {
+	case "userMessage":
+		txt := extractAnyText(obj["content"])
+		if txt == "" {
+			return nil
+		}
+		return []inspector.TimelineItem{{Role: "user", Content: txt, EstToken: inspector.EstimateTextTokens(txt), Source: "request"}}
+	case "agentMessage":
+		txt, _ := obj["text"].(string)
+		if txt == "" {
+			return nil
+		}
+		return []inspector.TimelineItem{{Role: "assistant", Content: txt, EstToken: inspector.EstimateTextTokens(txt), Source: "response"}}
+	case "reasoning":
+		txt := extractAnyText(obj["summary"])
+		if txt == "" {
+			txt = extractAnyText(obj["content"])
+		}
+		if txt == "" {
+			return nil
+		}
+		return []inspector.TimelineItem{{Role: "thinking", Content: txt, EstToken: inspector.EstimateTextTokens(txt), Source: "response"}}
+	case "commandExecution":
+		cmd, _ := obj["command"].(string)
+		out, _ := obj["aggregatedOutput"].(string)
+		var items []inspector.TimelineItem
+		if cmd != "" {
+			items = append(items, inspector.TimelineItem{Role: "tool_use", Name: "shell", Content: cmd, EstToken: inspector.EstimateTextTokens(cmd) + 10, Source: "response"})
+		}
+		if out != "" {
+			if len(out) > 12000 {
+				out = out[:12000] + "\n…(truncated)"
+			}
+			items = append(items, inspector.TimelineItem{Role: "tool_result", Name: "shell", Content: out, EstToken: inspector.EstimateTextTokens(out) + 8, Source: "request"})
+		}
+		return items
+	case "mcpToolCall":
+		srv, _ := obj["server"].(string)
+		tool, _ := obj["tool"].(string)
+		name := strings.Trim(srv+"."+tool, ".")
+		args, _ := json.MarshalIndent(obj["arguments"], "", "  ")
+		var items []inspector.TimelineItem
+		items = append(items, inspector.TimelineItem{Role: "tool_use", Name: name, Content: string(args), EstToken: inspector.EstimateTextTokens(string(args)) + 10, Source: "response"})
+		if res := extractAnyText(obj["result"]); res != "" {
+			if len(res) > 12000 {
+				res = res[:12000] + "\n…(truncated)"
+			}
+			items = append(items, inspector.TimelineItem{Role: "tool_result", Name: name, Content: res, EstToken: inspector.EstimateTextTokens(res) + 8, Source: "request"})
+		}
+		return items
+	case "fileChange":
+		raw, _ := json.MarshalIndent(obj["changes"], "", "  ")
+		s := string(raw)
+		if len(s) > 12000 {
+			s = s[:12000] + "\n…(truncated)"
+		}
+		return []inspector.TimelineItem{{Role: "tool_use", Name: "file_change", Content: s, EstToken: inspector.EstimateTextTokens(s) + 10, Source: "response"}}
+	case "webSearch":
+		raw, _ := json.MarshalIndent(obj, "", "  ")
+		return []inspector.TimelineItem{{Role: "tool_use", Name: "web_search", Content: string(raw), EstToken: inspector.EstimateTextTokens(string(raw)) + 8, Source: "response"}}
+	}
+	return nil
+}

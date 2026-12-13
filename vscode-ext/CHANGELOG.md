@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.2 — VS Code Codex SQLite History Watcher & Auto-Sidebar Detection
+- Added read-only SQLite watcher for `~/.codex/state_5.sqlite` + `~/.codex/thread_history_1.sqlite` to capture ALL VS Code Codex conversations, tool calls, reasoning, and tokens even when JSONL rollout files were pruned.
+- Auto-activates compact IDE SidebarMode whenever embedded in any narrow panel (`< 680px`), guaranteeing a dedicated sidebar layout instead of the full web layout.
+
 ## 0.2.1 — Crisp Light Default, Neutral Palette & Strict Protocol Filter
 - Sidebar Quick Switcher now strictly displays only matching providers per protocol tab (`Anthropic` vs `OpenAI / Codex`).
 - Defaulted to crisp Light theme with sharp ClearType font rendering (removed fuzzy antialiased/blur artifacts), replaced purple dark-mode tint with neutral charcoal + blue palette, and persisted user theme preference.
