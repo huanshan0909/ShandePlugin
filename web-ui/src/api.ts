@@ -42,6 +42,7 @@ async function req<T>(path: string, init?: RequestInit): Promise<T> {
 
 export const api = {
   getBaseUrl: () => getApiBase() || window.location.origin,
+  getStatus: () => req<{ version: string; active_profile: string; provider_count: number }>('/api/v1/status'),
   getConfig: () => req<AppConfig>('/api/v1/config'),
   updateConfig: (patch: Partial<AppConfig>) =>
     req<AppConfig>('/api/v1/config', { method: 'PATCH', body: JSON.stringify(patch) }),

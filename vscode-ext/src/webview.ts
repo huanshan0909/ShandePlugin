@@ -1,5 +1,5 @@
 import * as vscode from 'vscode';
-import { DaemonManager } from './daemon';
+import { DaemonManager, EXPECTED_CORE_VERSION } from './daemon';
 
 function getLang(): 'zh' | 'en' {
   const cfg = vscode.workspace.getConfiguration('shandeSwitch').get<string>('language', 'auto');
@@ -16,7 +16,7 @@ function buildEmbedHtml(
   nonce = 0
 ): string {
   const lang = getLang();
-  const src = `${baseUrl}/?mode=${mode}&embed=1&theme=${theme}&lang=${lang}&profile=${encodeURIComponent(profile)}&tab=${encodeURIComponent(tab)}&_r=${nonce}`;
+  const src = `${baseUrl}/?mode=${mode}&embed=1&theme=${theme}&lang=${lang}&profile=${encodeURIComponent(profile)}&tab=${encodeURIComponent(tab)}&v=${EXPECTED_CORE_VERSION}&_r=${nonce}`;
   return `<!DOCTYPE html>
 <html lang="${lang}">
 <head>

@@ -35,7 +35,7 @@ class ShandeToolWindowFactory : ToolWindowFactory, DumbAware {
 
         fun buildUrl(): String {
             val slug = ShandeProjectSettings.getInstance(project).state.profileSlug.ifBlank { "default" }
-            return "${daemon.baseUrl()}/?mode=sidebar&embed=1&theme=$theme&lang=${I18n.currentLang()}&profile=$slug"
+            return "${daemon.baseUrl()}/?mode=sidebar&embed=1&theme=$theme&lang=${I18n.currentLang()}&profile=$slug&v=${DaemonService.EXPECTED_CORE_VERSION}&_r=${System.currentTimeMillis()}"
         }
 
         val root = JPanel(BorderLayout()).apply {
@@ -169,12 +169,15 @@ class ShandeToolWindowFactory : ToolWindowFactory, DumbAware {
                 }
             }, browser.cefBrowser)
 
-            // Secondary nudge after daemon confirms healthy
+            // Secondary nudge after daemon confirms healthy (also refreshes if daemon was just upgraded)
             ApplicationManager.getApplication().executeOnPooledThread {
+                val (_, beforeVer) = daemon.checkHealth()
                 if (daemon.ensureRunning()) {
+                    val (_, afterVer) = daemon.checkHealth()
+                    val upgraded = beforeVer != afterVer
                     Thread.sleep(250)
                     ApplicationManager.getApplication().invokeLater {
-                        if (browser.cefBrowser.url.isNullOrBlank() || browser.cefBrowser.url == "about:blank") {
+                        if (upgraded || browser.cefBrowser.url.isNullOrBlank() || browser.cefBrowser.url == "about:blank") {
                             browser.loadURL(buildUrl())
                         }
                     }

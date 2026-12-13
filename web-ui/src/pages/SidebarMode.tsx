@@ -37,7 +37,8 @@ export const SidebarMode: React.FC<Props> = ({
   onOpenExternal,
 }) => {
   const [profileSlug, setProfileSlug] = useState(initialProfile || config.active_profile || 'default');
-  const [rangeHours, setRangeHours] = useState<number>(168); // 7D default; user can toggle 24H / 7D / All
+  const [rangeHours, setRangeHours] = useState<number>(168); // 7D default; auto-expands to All if 7D has 0 while history exists
+  const [autoExpanded, setAutoExpanded] = useState(false);
   const [proto, setProto] = useState<Protocol>('anthropic');
   const [stats, setStats] = useState<OverviewStats | null>(null);
   const [recent, setRecent] = useState<RequestRecord[]>([]);
@@ -64,14 +65,20 @@ export const SidebarMode: React.FC<Props> = ({
     ])
       .then(([ov, reqs]) => {
         if (!active) return;
+        const list = reqs.items ?? [];
+        setRecent(list);
+        if (!autoExpanded && rangeHours === 168 && (ov.total_requests ?? 0) === 0 && list.length > 0) {
+          setAutoExpanded(true);
+          setRangeHours(0);
+          return;
+        }
         setStats(ov);
-        setRecent(reqs.items ?? []);
       })
       .catch(() => {});
     return () => {
       active = false;
     };
-  }, [rangeHours, refreshTick]);
+  }, [rangeHours, refreshTick, autoExpanded]);
 
   const showToast = (m: string) => {
     setToast(m);

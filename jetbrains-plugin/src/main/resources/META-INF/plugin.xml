@@ -15,6 +15,11 @@
     ]]></description>
 
     <change-notes><![CDATA[
+        <h3>0.2.3</h3>
+        <ul>
+            <li>Fixed legacy <code>v0.1.0</code> zombie daemon upgrade: force-stops pre-0.2.0 <code>shande-core</code> processes that lacked <code>/api/v1/shutdown</code>, verifies post-upgrade version, and uses strict SemVer comparison so older IDEs never downgrade a newer daemon.</li>
+            <li>Disabled browser/Webview caching on embedded <code>index.html</code>, added live core version indicator, and improved SQLite WAL-mode detection for real-time VS Code Codex thread capture.</li>
+        </ul>
         <h3>0.2.2</h3>
         <ul>
             <li>Added direct read-only SQLite watcher for VS Code Codex threads (<code>~/.codex/state_5.sqlite</code> &amp; <code>thread_history_1.sqlite</code>) so all VS Code Codex conversations and tokens appear even when <code>.jsonl</code> rollouts are pruned.</li>

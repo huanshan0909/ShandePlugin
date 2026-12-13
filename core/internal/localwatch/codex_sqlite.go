@@ -14,20 +14,67 @@ import (
 	"github.com/shande/shande-switch/core/internal/storage"
 )
 
-// scanCodexSQLite reads ~/.codex/state_5.sqlite + ~/.codex/thread_history_1.sqlite in read-only mode
+// findNewestMatching returns the most recently modified file matching any of the given glob patterns.
+func findNewestMatching(dir string, patterns ...string) string {
+	var best string
+	var bestMod int64
+	for _, pat := range patterns {
+		matches, _ := filepath.Glob(filepath.Join(dir, pat))
+		for _, m := range matches {
+			fi, err := os.Stat(m)
+			if err != nil || fi.IsDir() || fi.Size() == 0 {
+				continue
+			}
+			mod := fi.ModTime().UnixNano()
+			if walFi, wErr := os.Stat(m + "-wal"); wErr == nil && walFi.ModTime().UnixNano() > mod {
+				mod = walFi.ModTime().UnixNano()
+			}
+			if best == "" || mod > bestMod {
+				best = m
+				bestMod = mod
+			}
+		}
+	}
+	return best
+}
+
+// sqliteWatermark tracks combined size and newest modtime across both main .sqlite and -wal files
+// so live SQLite WAL-mode writes trigger immediate re-scans before checkpointing.
+func sqliteWatermark(paths ...string) fileState {
+	var st fileState
+	for _, p := range paths {
+		if p == "" {
+			continue
+		}
+		for _, candidate := range []string{p, p + "-wal"} {
+			if fi, err := os.Stat(candidate); err == nil {
+				st.size += fi.Size()
+				if mod := fi.ModTime().UnixNano(); mod > st.modTime {
+					st.modTime = mod
+				}
+			}
+		}
+	}
+	return st
+}
+
+// scanCodexSQLite reads ~/.codex/state_*.sqlite + ~/.codex/thread_history_*.sqlite in read-only mode
 // to capture VS Code Codex Extension / Codex Desktop threads whose .jsonl rollout files were pruned or not written.
 func (w *Watcher) scanCodexSQLite(codexDir string, cutoff time.Time) int {
-	statePath := filepath.Join(codexDir, "state_5.sqlite")
-	histPath := filepath.Join(codexDir, "thread_history_1.sqlite")
+	statePath := findNewestMatching(codexDir, "state_*.sqlite", "state.sqlite")
+	if statePath == "" {
+		return 0
+	}
+	histPath := findNewestMatching(codexDir, "thread_history_*.sqlite", "thread_history.sqlite")
 
-	fi, err := os.Stat(statePath)
-	if err != nil || fi.Size() == 0 {
+	wm := sqliteWatermark(statePath, histPath)
+	if wm.size == 0 {
 		return 0
 	}
 	w.mu.Lock()
 	prev, seen := w.files[statePath]
 	w.mu.Unlock()
-	if seen && prev.size == fi.Size() && prev.modTime == fi.ModTime().UnixNano() {
+	if seen && prev.size == wm.size && prev.modTime == wm.modTime {
 		return 0
 	}
 
@@ -39,7 +86,7 @@ func (w *Watcher) scanCodexSQLite(codexDir string, cutoff time.Time) int {
 	defer stateDB.Close()
 
 	var histDB *sql.DB
-	if _, hErr := os.Stat(histPath); hErr == nil {
+	if histPath != "" {
 		histDSN := fmt.Sprintf("file:%s?mode=ro&_pragma=busy_timeout(2000)", filepath.ToSlash(histPath))
 		if db, oErr := sql.Open("sqlite", histDSN); oErr == nil {
 			histDB = db
@@ -284,7 +331,7 @@ func (w *Watcher) scanCodexSQLite(codexDir string, cutoff time.Time) int {
 	}
 
 	w.mu.Lock()
-	w.files[statePath] = fileState{size: fi.Size(), modTime: fi.ModTime().UnixNano()}
+	w.files[statePath] = wm
 	w.mu.Unlock()
 	return added
 }

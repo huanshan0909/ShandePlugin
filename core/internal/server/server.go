@@ -18,7 +18,7 @@ import (
 	"github.com/shande/shande-switch/core/ui"
 )
 
-const CoreVersion = "0.2.2"
+const CoreVersion = "0.2.3"
 
 type Server struct {
 	cfgMgr     *config.Manager
@@ -137,10 +137,18 @@ func (s *Server) Handler() http.Handler {
 				cleanPath = "index.html"
 			}
 			if _, statErr := fs.Stat(distFS, cleanPath); statErr == nil {
+				if cleanPath == "index.html" {
+					w.Header().Set("Cache-Control", "no-store, no-cache, must-revalidate")
+					w.Header().Set("Pragma", "no-cache")
+					w.Header().Set("Expires", "0")
+				}
 				fileServer.ServeHTTP(w, r)
 				return
 			}
 			// SPA history fallback
+			w.Header().Set("Cache-Control", "no-store, no-cache, must-revalidate")
+			w.Header().Set("Pragma", "no-cache")
+			w.Header().Set("Expires", "0")
 			r2 := r.Clone(r.Context())
 			r2.URL.Path = "/"
 			fileServer.ServeHTTP(w, r2)

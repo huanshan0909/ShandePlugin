@@ -2,7 +2,7 @@ import * as fs from 'fs';
 import * as http from 'http';
 import * as os from 'os';
 import * as path from 'path';
-import { spawn } from 'child_process';
+import { execFileSync, spawn } from 'child_process';
 import * as vscode from 'vscode';
 
 export interface DaemonStatus {
@@ -27,7 +27,19 @@ export interface ProfileSummary {
   description?: string;
 }
 
-export const EXPECTED_CORE_VERSION = '0.2.2';
+export const EXPECTED_CORE_VERSION = '0.2.3';
+
+export function compareSemver(a?: string, b?: string): number {
+  const pa = (a || '0.0.0').replace(/^v/i, '').split('.').map((x) => parseInt(x, 10) || 0);
+  const pb = (b || '0.0.0').replace(/^v/i, '').split('.').map((x) => parseInt(x, 10) || 0);
+  const len = Math.max(pa.length, pb.length, 3);
+  for (let i = 0; i < len; i++) {
+    const da = pa[i] ?? 0;
+    const db = pb[i] ?? 0;
+    if (da !== db) return da - db;
+  }
+  return 0;
+}
 
 export class DaemonManager {
   private readonly extPath: string;
@@ -45,13 +57,13 @@ export class DaemonManager {
     return { host, port, baseUrl: `http://${host}:${port}` };
   }
 
-  async checkHealth(): Promise<{ ok: boolean; version?: string }> {
+  async checkHealth(): Promise<{ ok: boolean; version?: string; service?: string }> {
     const { baseUrl } = this.getEndpoint();
     try {
       const res = await this.httpGet(`${baseUrl}/healthz`, 1200);
       if (res.status === 200) {
-        const parsed = JSON.parse(res.body) as { version?: string };
-        return { ok: true, version: parsed.version };
+        const parsed = JSON.parse(res.body) as { version?: string; service?: string };
+        return { ok: true, version: parsed.version, service: parsed.service };
       }
     } catch {
       // ignore
@@ -76,18 +88,81 @@ export class DaemonManager {
     });
   }
 
+  private readDaemonPid(): number | null {
+    try {
+      const p = path.join(os.homedir(), '.shande-switch', 'daemon.json');
+      if (!fs.existsSync(p)) return null;
+      const parsed = JSON.parse(fs.readFileSync(p, 'utf8')) as { pid?: number };
+      return typeof parsed.pid === 'number' && parsed.pid > 0 ? parsed.pid : null;
+    } catch {
+      return null;
+    }
+  }
+
+  private killPid(pid: number): void {
+    try {
+      if (process.platform === 'win32') {
+        execFileSync('taskkill', ['/F', '/PID', String(pid)], { stdio: 'ignore', windowsHide: true });
+      } else {
+        process.kill(pid, 'SIGKILL');
+      }
+    } catch {
+      // ignore if process already exited
+    }
+  }
+
+  private killAllShandeCore(): void {
+    try {
+      if (process.platform === 'win32') {
+        execFileSync('taskkill', ['/F', '/IM', 'shande-core.exe'], { stdio: 'ignore', windowsHide: true });
+      } else {
+        execFileSync('pkill', ['-9', '-x', 'shande-core'], { stdio: 'ignore' });
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  async forceStopRunningDaemon(): Promise<void> {
+    // Step 1: graceful HTTP shutdown (supported on shande-core >= 0.2.0)
+    await this.requestShutdown();
+    for (let i = 0; i < 8; i++) {
+      await new Promise((r) => setTimeout(r, 150));
+      if (!(await this.isHealthy())) return;
+    }
+
+    // Step 2: zombie daemon without /api/v1/shutdown (e.g. v0.1.0) — kill PID from daemon.json
+    const pid = this.readDaemonPid();
+    if (pid) {
+      this.output.appendLine(`[Shande Switch] Force-stopping legacy daemon PID ${pid}`);
+      this.killPid(pid);
+      for (let i = 0; i < 8; i++) {
+        await new Promise((r) => setTimeout(r, 150));
+        if (!(await this.isHealthy())) return;
+      }
+    }
+
+    // Step 3: final fallback if healthz confirmed it's shande-core holding the port
+    const still = await this.checkHealth();
+    if (still.ok && (!still.service || still.service === 'shande-core')) {
+      this.output.appendLine('[Shande Switch] Force-stopping remaining shande-core process on port');
+      this.killAllShandeCore();
+      for (let i = 0; i < 10; i++) {
+        await new Promise((r) => setTimeout(r, 150));
+        if (!(await this.isHealthy())) return;
+      }
+    }
+  }
+
   async ensureRunning(): Promise<boolean> {
     const health = await this.checkHealth();
     const bin = this.resolveBinary();
     if (health.ok) {
-      // Auto-upgrade older running daemon cleanly when plugin updates
-      if (bin && health.version && health.version !== EXPECTED_CORE_VERSION) {
-        this.output.appendLine(`[Shande Switch] Upgrading running daemon v${health.version} -> v${EXPECTED_CORE_VERSION}`);
-        await this.requestShutdown();
-        for (let i = 0; i < 12; i++) {
-          await new Promise((r) => setTimeout(r, 150));
-          if (!(await this.isHealthy())) break;
-        }
+      const runningVer = health.version || '0.0.0';
+      // Upgrade ONLY when running daemon is OLDER than EXPECTED_CORE_VERSION (never downgrade a newer sibling IDE's daemon!)
+      if (bin && compareSemver(runningVer, EXPECTED_CORE_VERSION) < 0) {
+        this.output.appendLine(`[Shande Switch] Upgrading running daemon v${runningVer} -> v${EXPECTED_CORE_VERSION}`);
+        await this.forceStopRunningDaemon();
       } else {
         return true;
       }
@@ -115,14 +190,17 @@ export class DaemonManager {
     });
     child.unref();
 
-    for (let i = 0; i < 25; i++) {
+    for (let i = 0; i < 30; i++) {
       await new Promise((r) => setTimeout(r, 200));
-      if (await this.isHealthy()) {
-        this.output.appendLine(`[Shande Switch] Daemon ready on http://${host}:${port}`);
+      const h = await this.checkHealth();
+      if (h.ok && compareSemver(h.version || '0.0.0', EXPECTED_CORE_VERSION) >= 0) {
+        this.output.appendLine(`[Shande Switch] Daemon v${h.version} ready on http://${host}:${port}`);
         return true;
       }
     }
-    return false;
+    const finalH = await this.checkHealth();
+    this.output.appendLine(`[Shande Switch] Warning: expected v${EXPECTED_CORE_VERSION} but saw ${JSON.stringify(finalH)}`);
+    return finalH.ok;
   }
 
   resolveBinary(): string | null {

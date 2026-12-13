@@ -73,17 +73,56 @@ class DaemonService {
         }
     }
 
+    fun forceStopRunningDaemon() {
+        // Step 1: graceful shutdown (shande-core >= 0.2.0)
+        requestShutdown()
+        repeat(8) {
+            Thread.sleep(150)
+            if (!isHealthy()) return
+        }
+        // Step 2: zombie daemon without /api/v1/shutdown (e.g. v0.1.0) — kill PID from daemon.json
+        val isWin = System.getProperty("os.name").lowercase().contains("win")
+        runCatching {
+            val daemonFile = File(System.getProperty("user.home"), ".shande-switch/daemon.json")
+            if (daemonFile.exists()) {
+                val pid = JsonParser.parseString(daemonFile.readText()).asJsonObject.get("pid")?.asLong ?: 0L
+                if (pid > 0L) {
+                    if (isWin) {
+                        ProcessBuilder("taskkill", "/F", "/PID", pid.toString()).start().waitFor()
+                    } else {
+                        ProcessBuilder("kill", "-9", pid.toString()).start().waitFor()
+                    }
+                }
+            }
+        }
+        repeat(8) {
+            Thread.sleep(150)
+            if (!isHealthy()) return
+        }
+        // Step 3: final fallback if shande-core is still holding port
+        if (isHealthy()) {
+            runCatching {
+                if (isWin) {
+                    ProcessBuilder("taskkill", "/F", "/IM", "shande-core.exe").start().waitFor()
+                } else {
+                    ProcessBuilder("pkill", "-9", "-x", "shande-core").start().waitFor()
+                }
+            }
+            repeat(10) {
+                Thread.sleep(150)
+                if (!isHealthy()) return
+            }
+        }
+    }
+
     fun ensureRunning(): Boolean {
         val (healthy, ver) = checkHealth()
         val bin = resolveBinary()
         if (healthy) {
-            if (bin != null && ver.isNotBlank() && ver != EXPECTED_CORE_VERSION) {
+            // Upgrade ONLY if running daemon is older than EXPECTED_CORE_VERSION (never downgrade a newer daemon!)
+            if (bin != null && compareSemver(ver.ifBlank { "0.0.0" }, EXPECTED_CORE_VERSION) < 0) {
                 log.info("Shande Switch: upgrading shande-core v$ver -> v$EXPECTED_CORE_VERSION")
-                requestShutdown()
-                repeat(12) {
-                    Thread.sleep(150)
-                    if (!isHealthy()) return@repeat
-                }
+                forceStopRunningDaemon()
             } else {
                 return true
             }
@@ -101,11 +140,12 @@ class DaemonService {
                 .redirectOutput(ProcessBuilder.Redirect.DISCARD)
                 .redirectError(ProcessBuilder.Redirect.DISCARD)
                 .start()
-            repeat(25) {
+            repeat(30) {
                 Thread.sleep(200)
-                if (isHealthy()) return true
+                val (ok, v) = checkHealth()
+                if (ok && compareSemver(v.ifBlank { "0.0.0" }, EXPECTED_CORE_VERSION) >= 0) return true
             }
-            false
+            isHealthy()
         } catch (e: Exception) {
             log.warn("Shande Switch: failed to launch shande-core", e)
             false
@@ -204,7 +244,19 @@ class DaemonService {
     }
 
     companion object {
-        const val EXPECTED_CORE_VERSION = "0.2.2"
+        const val EXPECTED_CORE_VERSION = "0.2.3"
+
+        fun compareSemver(a: String, b: String): Int {
+            val pa = a.removePrefix("v").removePrefix("V").split(".").map { it.toIntOrNull() ?: 0 }
+            val pb = b.removePrefix("v").removePrefix("V").split(".").map { it.toIntOrNull() ?: 0 }
+            val len = maxOf(pa.size, pb.size, 3)
+            for (i in 0 until len) {
+                val da = pa.getOrElse(i) { 0 }
+                val db = pb.getOrElse(i) { 0 }
+                if (da != db) return da - db
+            }
+            return 0
+        }
 
         fun getInstance(): DaemonService =
             ApplicationManager.getApplication().getService(DaemonService::class.java)

@@ -86,6 +86,7 @@ export const App: React.FC = () => {
   const [refreshTick, setRefreshTick] = useState(0);
   const [refreshing, setRefreshing] = useState(false);
   const [liveToast, setLiveToast] = useState('');
+  const [coreVersion, setCoreVersion] = useState('');
 
   useEffect(() => {
     document.documentElement.classList.toggle('dark', dark);
@@ -104,8 +105,9 @@ export const App: React.FC = () => {
   };
 
   const loadConfig = async () => {
-    const c = await api.getConfig();
+    const [c, st] = await Promise.all([api.getConfig(), api.getStatus().catch(() => null)]);
     setConfig(c);
+    if (st?.version) setCoreVersion(st.version);
     if (!urlLang) {
       setLang((c.language as Lang) || 'zh');
     }
@@ -206,6 +208,9 @@ export const App: React.FC = () => {
               <span className="absolute -bottom-0.5 -right-0.5 w-2 h-2 rounded-full bg-emerald-500 ring-2 ring-white dark:ring-[#2b2d30]" />
             </div>
             <span className="font-semibold text-[11px] tracking-tight truncate">Shande Switch</span>
+            {coreVersion && (
+              <span className="font-mono text-[9px] text-slate-400 dark:text-slate-500 shrink-0">v{coreVersion}</span>
+            )}
           </div>
           <div className="flex items-center gap-1 shrink-0">
             <button
@@ -264,6 +269,11 @@ export const App: React.FC = () => {
             <span className="absolute -bottom-0.5 -right-0.5 w-2 h-2 rounded-full bg-emerald-500 ring-2 ring-white dark:ring-[#0d121d]" />
           </div>
           <span className="font-semibold text-[13px] tracking-tight truncate">{t(lang, 'appTitle')}</span>
+          {coreVersion && (
+            <span className="hidden sm:inline font-mono text-[10px] px-1.5 py-0.5 rounded bg-slate-100 dark:bg-[#393b40] text-slate-500 dark:text-slate-400 shrink-0">
+              v{coreVersion}
+            </span>
+          )}
           <span className="hidden sm:inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-emerald-500/12 border border-emerald-500/20 text-emerald-500 text-[10px] font-medium whitespace-nowrap shrink-0">
             {t(lang, 'liveConnected')}
           </span>

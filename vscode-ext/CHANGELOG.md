@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.3 — Bulletproof Legacy Daemon Upgrade, WAL Watcher & Version Visibility
+- Fixed critical upgrade bug where upgrading from `v0.1.0` (which lacked `/api/v1/shutdown`) left the old zombie `shande-core` process holding port `18765`, causing VS Code to keep rendering old `v0.1.0` UI, broken `window.confirm` deletes, and missing token history.
+- Enforced strict SemVer comparison (`running < expected`) so older sibling IDEs (e.g. PyCharm `0.2.1`) never downgrade a newer `shande-core` daemon, plus PID/process fallback kill for legacy daemons and strict post-launch version verification.
+- Added `Cache-Control: no-store` on embedded `index.html`, versioned Webview/JCEF URLs, live core version badge (`v0.2.3`) in Sidebar & Web header, dynamic `state_*.sqlite` + `-wal` tracking, and automatic `7D -> All` expansion when older history exists.
+
 ## 0.2.2 — VS Code Codex SQLite History Watcher & Auto-Sidebar Detection
 - Added read-only SQLite watcher for `~/.codex/state_5.sqlite` + `~/.codex/thread_history_1.sqlite` to capture ALL VS Code Codex conversations, tool calls, reasoning, and tokens even when JSONL rollout files were pruned.
 - Auto-activates compact IDE SidebarMode whenever embedded in any narrow panel (`< 680px`), guaranteeing a dedicated sidebar layout instead of the full web layout.

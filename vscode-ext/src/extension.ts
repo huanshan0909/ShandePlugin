@@ -190,8 +190,8 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     }),
 
     vscode.commands.registerCommand('shandeSwitch.restartDaemon', async () => {
-      await daemon.requestShutdown();
-      await new Promise((r) => setTimeout(r, 350));
+      await daemon.forceStopRunningDaemon();
+      await new Promise((r) => setTimeout(r, 250));
       const ok = await daemon.ensureRunning();
       if (ok) {
         sidebar.render(getWorkspaceProfile());
