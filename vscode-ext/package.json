@@ -1,0 +1,121 @@
+{
+  "name": "shande-switch",
+  "displayName": "Shande Switch — Multi-API Router & Token DevTools",
+  "description": "All-in-one multi-API gateway, workspace-isolated router, failover manager, and DevTools-grade Token & Agent Session inspector for Claude Code, Codex, and custom API workflows.",
+  "version": "0.1.0",
+  "publisher": "shande",
+  "license": "MIT",
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Other",
+    "Debuggers",
+    "Visualization"
+  ],
+  "keywords": [
+    "claude-code",
+    "codex",
+    "anthropic",
+    "openai",
+    "api-proxy",
+    "token-inspector",
+    "llm"
+  ],
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "main": "./dist/extension.js",
+  "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "shande-switch",
+          "title": "Shande Switch",
+          "icon": "media/shande-icon.svg"
+        }
+      ]
+    },
+    "views": {
+      "shande-switch": [
+        {
+          "type": "webview",
+          "id": "shandeSwitch.sidebarView",
+          "name": "Dashboard"
+        }
+      ]
+    },
+    "commands": [
+      {
+        "command": "shandeSwitch.quickMenu",
+        "title": "Shande Switch: Quick Switch & Status"
+      },
+      {
+        "command": "shandeSwitch.openDashboard",
+        "title": "Shande Switch: Open Dashboard Panel"
+      },
+      {
+        "command": "shandeSwitch.openInBrowser",
+        "title": "Shande Switch: Open Full-Screen DevTools in Browser"
+      },
+      {
+        "command": "shandeSwitch.switchProfile",
+        "title": "Shande Switch: Switch Workspace Profile"
+      },
+      {
+        "command": "shandeSwitch.toggleTerminalInject",
+        "title": "Shande Switch: Toggle Terminal Env Auto-Injection"
+      },
+      {
+        "command": "shandeSwitch.copyEnv",
+        "title": "Shande Switch: Copy Workspace .env Snippet"
+      },
+      {
+        "command": "shandeSwitch.restartDaemon",
+        "title": "Shande Switch: Start / Reconnect Core Daemon"
+      }
+    ],
+    "configuration": {
+      "title": "Shande Switch",
+      "properties": {
+        "shandeSwitch.host": {
+          "type": "string",
+          "default": "127.0.0.1",
+          "description": "Local host where shande-core listens."
+        },
+        "shandeSwitch.port": {
+          "type": "number",
+          "default": 18765,
+          "description": "Local port where shande-core listens."
+        },
+        "shandeSwitch.autoStart": {
+          "type": "boolean",
+          "default": true,
+          "description": "Automatically start shande-core daemon when VS Code opens."
+        },
+        "shandeSwitch.injectTerminalEnv": {
+          "type": "boolean",
+          "default": true,
+          "description": "Inject ANTHROPIC_BASE_URL / OPENAI_BASE_URL and virtual profile keys into VS Code integrated terminals."
+        },
+        "shandeSwitch.coreBinaryPath": {
+          "type": "string",
+          "default": "",
+          "description": "Optional custom path to shande-core binary."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "compile": "esbuild src/extension.ts --bundle --platform=node --format=cjs --outfile=dist/extension.js --external:vscode",
+    "watch": "esbuild src/extension.ts --bundle --platform=node --format=cjs --outfile=dist/extension.js --external:vscode --watch",
+    "typecheck": "tsc --noEmit",
+    "package": "npm run compile && vsce package --allow-missing-repository"
+  },
+  "devDependencies": {
+    "@types/node": "^20.17.10",
+    "@types/vscode": "^1.85.0",
+    "esbuild": "^0.24.2",
+    "typescript": "^5.7.2"
+  }
+}

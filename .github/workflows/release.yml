@@ -1,0 +1,66 @@
+name: Build & Package Shande Switch
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+jobs:
+  build-all:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.24'
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Build Shared React Web UI
+        working-directory: web-ui
+        run: |
+          npm ci || npm install
+          npm run build
+
+      - name: Test & Cross-Compile shande-core
+        working-directory: core
+        run: |
+          go test ./...
+          mkdir -p ../vscode-ext/bin/win32-x64 ../vscode-ext/bin/darwin-arm64 ../vscode-ext/bin/darwin-x64 ../vscode-ext/bin/linux-x64
+          CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -ldflags="-s -w" -o ../vscode-ext/bin/win32-x64/shande-core.exe ./cmd/shande-core
+          CGO_ENABLED=0 GOOS=darwin  GOARCH=arm64 go build -ldflags="-s -w" -o ../vscode-ext/bin/darwin-arm64/shande-core ./cmd/shande-core
+          CGO_ENABLED=0 GOOS=darwin  GOARCH=amd64 go build -ldflags="-s -w" -o ../vscode-ext/bin/darwin-x64/shande-core ./cmd/shande-core
+          CGO_ENABLED=0 GOOS=linux   GOARCH=amd64 go build -ldflags="-s -w" -o ../vscode-ext/bin/linux-x64/shande-core ./cmd/shande-core
+          cp ../vscode-ext/bin/win32-x64/shande-core.exe ./shande-core.exe
+
+      - name: Package VS Code Extension (.vsix)
+        working-directory: vscode-ext
+        run: |
+          npm ci || npm install
+          npm run typecheck
+          npm run compile
+          npx --yes @vscode/vsce package --allow-missing-repository --no-dependencies
+
+      - name: Build PyCharm / JetBrains Plugin (.zip)
+        working-directory: jetbrains-plugin
+        run: |
+          chmod +x gradlew
+          ./gradlew buildPlugin --no-daemon
+
+      - name: Upload Release Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: shande-switch-dist
+          path: |
+            vscode-ext/*.vsix
+            jetbrains-plugin/build/distributions/*.zip
+            vscode-ext/bin/**

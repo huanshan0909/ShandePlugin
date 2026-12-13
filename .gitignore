@@ -1,0 +1,21 @@
+# Build artifacts & dependencies
+node_modules/
+dist/
+out/
+build/
+.gradle/
+*.vsix
+*.exe
+core/shande-core
+core/shande-core-*
+core/ui/dist/
+!core/ui/dist/.gitkeep
+
+# Local runtime & IDE files
+.idea/
+.vscode-test/
+*.db
+*.db-wal
+*.db-shm
+.env
+.env.local

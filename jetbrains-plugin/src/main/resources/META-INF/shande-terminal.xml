@@ -1,0 +1,5 @@
+<idea-plugin>
+    <extensions defaultExtensionNs="org.jetbrains.plugins.terminal">
+        <localTerminalCustomizer implementation="com.shande.switchplugin.ShandeTerminalCustomizer"/>
+    </extensions>
+</idea-plugin>

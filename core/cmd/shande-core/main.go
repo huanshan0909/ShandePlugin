@@ -1,0 +1,130 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"flag"
+	"fmt"
+	"log"
+	"net"
+	"net/http"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"syscall"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/shande/shande-switch/core/internal/config"
+	"github.com/shande/shande-switch/core/internal/server"
+	"github.com/shande/shande-switch/core/internal/storage"
+)
+
+func main() {
+	var (
+		flagHost    = flag.String("host", "", "Bind host (default from config or 127.0.0.1)")
+		flagPort    = flag.Int("port", 0, "Bind port (default from config or 18765)")
+		flagDataDir = flag.String("data-dir", "", "Data directory (default ~/.shande-switch)")
+	)
+	flag.Parse()
+
+	cfgMgr, err := config.NewManager(*flagDataDir)
+	if err != nil {
+		log.Fatalf("init config failed: %v", err)
+	}
+	cfg := cfgMgr.Get()
+	host := cfg.Host
+	port := cfg.Port
+	if *flagHost != "" {
+		host = *flagHost
+	}
+	if *flagPort > 0 {
+		port = *flagPort
+	}
+
+	addr := fmt.Sprintf("%s:%d", host, port)
+
+	// Single-instance check: if another shande-core is already healthy on this port, exit cleanly
+	if isHealthy(addr) {
+		log.Printf("shande-core already running on http://%s", addr)
+		return
+	}
+
+	store, err := storage.Open(cfgMgr.DataDir())
+	if err != nil {
+		log.Fatalf("open sqlite failed: %v", err)
+	}
+	defer store.Close()
+
+	srv := server.New(cfgMgr, store)
+	httpSrv := &http.Server{
+		Addr:              addr,
+		Handler:           srv.Handler(),
+		ReadHeaderTimeout: 30 * time.Second,
+	}
+
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		log.Fatalf("listen %s failed: %v", addr, err)
+	}
+
+	daemonFile := filepath.Join(cfgMgr.DataDir(), "daemon.json")
+	writeDaemonInfo(daemonFile, host, port)
+	defer os.Remove(daemonFile)
+
+	// Background payload retention janitor
+	janitorCtx, janitorCancel := context.WithCancel(context.Background())
+	defer janitorCancel()
+	go func() {
+		ticker := time.NewTicker(30 * time.Minute)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-janitorCtx.Done():
+				return
+			case <-ticker.C:
+				c := cfgMgr.Get()
+				_, _ = store.PruneOldPayloads(c.RetentionDays, c.MaxPayloadMB)
+			}
+		}
+	}()
+
+	go func() {
+		log.Printf("Shande Switch Core v%s listening on http://%s (data: %s)", server.CoreVersion, addr, cfgMgr.DataDir())
+		if err := httpSrv.Serve(ln); err != nil && err != http.ErrServerClosed {
+			log.Fatalf("http server error: %v", err)
+		}
+	}()
+
+	sigCh := make(chan os.Signal, 1)
+	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
+	<-sigCh
+
+	log.Println("Shutting down shande-core...")
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_ = httpSrv.Shutdown(shutdownCtx)
+}
+
+func isHealthy(addr string) bool {
+	client := &http.Client{Timeout: 800 * time.Millisecond}
+	resp, err := client.Get("http://" + addr + "/healthz")
+	if err != nil {
+		return false
+	}
+	defer resp.Body.Close()
+	return resp.StatusCode == http.StatusOK
+}
+
+func writeDaemonInfo(path, host string, port int) {
+	info := config.DaemonInfo{
+		PID:       os.Getpid(),
+		Host:      host,
+		Port:      port,
+		AuthToken: uuid.NewString(),
+		Version:   server.CoreVersion,
+		StartedAt: time.Now().UTC().Format(time.RFC3339),
+	}
+	b, _ := json.MarshalIndent(info, "", "  ")
+	_ = os.WriteFile(path, b, 0o600)
+}

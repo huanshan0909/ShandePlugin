@@ -1,0 +1,10 @@
+<ivy-module version="2.0">
+  <info organisation="localIde" module="PY" revision="PY-251.25410.159"/>
+  <configurations>
+    <conf name="default" visibility="public"/>
+  </configurations>
+  <publications>
+    <artifact name="DevTools/PyCharm 2025.1.1.1" ext="directory" conf="default"/>
+  </publications>
+  <dependencies/>
+</ivy-module>

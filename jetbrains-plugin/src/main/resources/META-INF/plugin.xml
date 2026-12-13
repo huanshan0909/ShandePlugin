@@ -1,0 +1,45 @@
+<idea-plugin>
+    <id>com.shande.switch</id>
+    <name>Shande Switch</name>
+    <vendor email="support@shande.dev" url="https://github.com/shande/shande-switch">Shande</vendor>
+
+    <description><![CDATA[
+        <b>Shande Switch</b> is an all-in-one Multi-API Gateway, Project-Isolated Router, and DevTools-grade Token & Agent Session Inspector for Claude Code, Codex, and custom API workflows.<br/>
+        <ul>
+            <li>Aggregate multiple official & third-party relay endpoints (Anthropic, OpenAI Chat, OpenAI Responses)</li>
+            <li>Cross-protocol translation (Anthropic ↔ OpenAI) & automatic 429/5xx failover</li>
+            <li>Context Anatomy breakdown (System / Tools / History / Current Turn) & Agent Session growth curves</li>
+            <li>Project-isolated terminal environment injection (zero conflict across multiple IDE windows)</li>
+        </ul>
+    ]]></description>
+
+    <depends>com.intellij.modules.platform</depends>
+    <depends optional="true" config-file="shande-terminal.xml">org.jetbrains.plugins.terminal</depends>
+
+    <extensions defaultExtensionNs="com.intellij">
+        <toolWindow
+            id="Shande Switch"
+            anchor="right"
+            factoryClass="com.shande.switchplugin.ShandeToolWindowFactory"
+            icon="/icons/shande.svg"/>
+        <statusBarWidgetFactory
+            id="ShandeSwitchStatusBar"
+            implementation="com.shande.switchplugin.ShandeStatusBarWidgetFactory"/>
+    </extensions>
+
+    <actions>
+        <group id="ShandeSwitch.ToolsGroup" text="Shande Switch" popup="true">
+            <add-to-group group-id="ToolsMenu" anchor="last"/>
+            <action
+                id="ShandeSwitch.SwitchProfile"
+                class="com.shande.switchplugin.SwitchProfileAction"
+                text="Switch Project Profile..."
+                description="Switch Shande Switch routing profile for this project"/>
+            <action
+                id="ShandeSwitch.OpenBrowser"
+                class="com.shande.switchplugin.OpenBrowserAction"
+                text="Open Full-Screen Token DevTools in Browser"
+                description="Open Shande Switch dashboard in system browser"/>
+        </group>
+    </actions>
+</idea-plugin>
