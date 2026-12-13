@@ -36,6 +36,12 @@
 
 ## Quick Installation
 
+### Install from Official Marketplaces (Recommended)
+- **VS Code (Visual Studio Marketplace)**: Search **`Shande Switch`** or visit https://marketplace.visualstudio.com/items?itemName=huanshan0909.shande-switch
+- **Cursor / Windsurf / Trae / VSCodium (Open VSX)**: Search **`Shande Switch`** or visit https://open-vsx.org/extension/huanshan0909/shande-switch
+- **PyCharm / IntelliJ IDEA / GoLand (JetBrains Marketplace)**: Search **`Shande Switch`** or visit https://plugins.jetbrains.com/plugin/37314-shande-switch
+
+### Manual Local Install
 ### 1. VS Code
 1. Build or locate `vscode-ext/shande-switch-0.1.0.vsix`.
 2. In VS Code: `Extensions` → `...` → **Install from VSIX...** → select the `.vsix` file.

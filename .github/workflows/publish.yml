@@ -1,0 +1,108 @@
+name: Publish to VS Code Marketplace, Open VSX & JetBrains Marketplace
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.24'
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Build Shared React Web UI
+        working-directory: web-ui
+        run: |
+          npm ci || npm install
+          npm run build
+
+      - name: Test & Cross-Compile shande-core for all platforms
+        working-directory: core
+        run: |
+          go test ./...
+          mkdir -p ../vscode-ext/bin/win32-x64 ../vscode-ext/bin/darwin-arm64 ../vscode-ext/bin/darwin-x64 ../vscode-ext/bin/linux-x64
+          CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -ldflags="-s -w" -o ../vscode-ext/bin/win32-x64/shande-core.exe ./cmd/shande-core
+          CGO_ENABLED=0 GOOS=darwin  GOARCH=arm64 go build -ldflags="-s -w" -o ../vscode-ext/bin/darwin-arm64/shande-core ./cmd/shande-core
+          CGO_ENABLED=0 GOOS=darwin  GOARCH=amd64 go build -ldflags="-s -w" -o ../vscode-ext/bin/darwin-x64/shande-core ./cmd/shande-core
+          CGO_ENABLED=0 GOOS=linux   GOARCH=amd64 go build -ldflags="-s -w" -o ../vscode-ext/bin/linux-x64/shande-core ./cmd/shande-core
+
+      - name: Compile VS Code Extension
+        working-directory: vscode-ext
+        run: |
+          npm ci || npm install
+          npm run typecheck
+          npm run compile
+
+      - name: Package Platform-Specific VSIX Files
+        working-directory: vscode-ext
+        run: |
+          mkdir -p dist-vsix
+          for TARGET in win32-x64 darwin-arm64 darwin-x64 linux-x64; do
+            mkdir -p stage-bin/$TARGET
+            cp -r bin/$TARGET/* stage-bin/$TARGET/
+          done
+          for TARGET in win32-x64 darwin-arm64 darwin-x64 linux-x64; do
+            rm -rf bin
+            mkdir -p bin/$TARGET
+            cp -r stage-bin/$TARGET/* bin/$TARGET/
+            npx --yes @vscode/vsce package --target $TARGET --no-dependencies -o dist-vsix/shande-switch-$TARGET.vsix
+          done
+          rm -rf bin
+          mv stage-bin bin
+
+      - name: Publish to VS Code Marketplace (if VSCE_PAT is set)
+        if: env.VSCE_PAT != ''
+        env:
+          VSCE_PAT: ${{ secrets.VSCE_PAT }}
+        working-directory: vscode-ext
+        run: |
+          for f in dist-vsix/*.vsix; do
+            npx --yes @vscode/vsce publish --packagePath "$f" -p "$VSCE_PAT"
+          done
+
+      - name: Publish to Open VSX (if OVSX_PAT is set)
+        if: env.OVSX_PAT != ''
+        env:
+          OVSX_PAT: ${{ secrets.OVSX_PAT }}
+        working-directory: vscode-ext
+        run: |
+          for f in dist-vsix/*.vsix; do
+            npx --yes ovsx publish "$f" -p "$OVSX_PAT"
+          done
+
+      - name: Build Multi-Platform JetBrains Plugin (.zip)
+        working-directory: jetbrains-plugin
+        run: |
+          chmod +x gradlew
+          ./gradlew buildPlugin --no-daemon
+
+      - name: Publish to JetBrains Marketplace (if JETBRAINS_TOKEN is set)
+        if: env.JETBRAINS_TOKEN != ''
+        env:
+          PUBLISH_TOKEN: ${{ secrets.JETBRAINS_TOKEN }}
+        working-directory: jetbrains-plugin
+        run: |
+          ./gradlew publishPlugin --no-daemon
+
+      - name: Upload Marketplace Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: shande-switch-marketplace-packages
+          path: |
+            vscode-ext/dist-vsix/*.vsix
+            jetbrains-plugin/build/distributions/*.zip

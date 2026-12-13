@@ -66,6 +66,14 @@ export class DaemonManager {
     const { host, port } = this.getEndpoint();
     this.output.appendLine(`[Shande Switch] Launching ${bin} on ${host}:${port}`);
 
+    if (process.platform !== 'win32') {
+      try {
+        fs.chmodSync(bin, 0o755);
+      } catch {
+        // ignore if read-only
+      }
+    }
+
     const child = spawn(bin, ['-host', host, '-port', String(port)], {
       detached: true,
       stdio: 'ignore',

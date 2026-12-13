@@ -5,6 +5,9 @@ out/
 build/
 .gradle/
 *.vsix
+dist-vsix/
+stage-bin/
+vscode-ext/bin/
 *.exe
 core/shande-core
 core/shande-core-*

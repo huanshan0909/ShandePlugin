@@ -61,6 +61,9 @@ class DaemonService {
         }
         val st = ShandeAppSettings.getInstance().state
         return try {
+            if (!System.getProperty("os.name").lowercase().contains("win") && !bin.canExecute()) {
+                bin.setExecutable(true)
+            }
             ProcessBuilder(bin.absolutePath, "-host", st.host, "-port", st.port.toString())
                 .redirectOutput(ProcessBuilder.Redirect.DISCARD)
                 .redirectError(ProcessBuilder.Redirect.DISCARD)

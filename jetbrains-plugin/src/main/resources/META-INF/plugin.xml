@@ -1,17 +1,28 @@
 <idea-plugin>
     <id>com.shande.switch</id>
     <name>Shande Switch</name>
-    <vendor email="support@shande.dev" url="https://github.com/shande/shande-switch">Shande</vendor>
+    <vendor email="huanshan0909@users.noreply.github.com" url="https://github.com/huanshan0909/-ShandePlugin">Shande Switch</vendor>
 
     <description><![CDATA[
-        <b>Shande Switch</b> is an all-in-one Multi-API Gateway, Project-Isolated Router, and DevTools-grade Token & Agent Session Inspector for Claude Code, Codex, and custom API workflows.<br/>
+        <b>Shande Switch</b> is an all-in-one Multi-API Gateway, Project-Isolated Router, and DevTools-grade Token &amp; Agent Session Inspector for <b>Claude Code</b>, <b>Codex CLI</b>, and custom Anthropic/OpenAI SDK workflows.<br/><br/>
+        <b>Key Features:</b>
         <ul>
-            <li>Aggregate multiple official & third-party relay endpoints (Anthropic, OpenAI Chat, OpenAI Responses)</li>
-            <li>Cross-protocol translation (Anthropic ↔ OpenAI) & automatic 429/5xx failover</li>
-            <li>Context Anatomy breakdown (System / Tools / History / Current Turn) & Agent Session growth curves</li>
-            <li>Project-isolated terminal environment injection (zero conflict across multiple IDE windows)</li>
+            <li><b>Multi-API Provider Pool</b>: Aggregate multiple official &amp; third-party relay endpoints (Anthropic <code>/v1/messages</code>, OpenAI <code>/v1/chat/completions</code>, Codex <code>/v1/responses</code>) with automatic Base URL normalization and custom billing multipliers.</li>
+            <li><b>Smart Allocation &amp; Failover</b>: Workspace-isolated routing profiles, wildcard model mappings, real-time <b>Anthropic &harr; OpenAI</b> cross-protocol translation, and automatic 429/5xx failover with cooldown.</li>
+            <li><b>DevTools-Grade Token &amp; Session Inspector</b>: Exact streaming extraction of input, output, cache read/write, and reasoning/thinking tokens; Context Anatomy breakdown (System / Tools / History / Current Turn); Agent Session context growth &amp; cache hit curves; readable timeline &amp; raw JSON audit.</li>
+            <li><b>Zero-Dependency &amp; Local-First</b>: Bundled single-binary Go daemon shared seamlessly across PyCharm and VS Code, AES-256-GCM local key encryption, Privacy Mask, and automatic terminal environment injection.</li>
         </ul>
     ]]></description>
+
+    <change-notes><![CDATA[
+        <h3>0.1.0</h3>
+        <ul>
+            <li>Initial release with bundled multi-platform <code>shande-core</code> daemon (Windows, macOS Apple Silicon/Intel, Linux).</li>
+            <li>Support for Anthropic Messages, OpenAI Chat Completions, OpenAI Responses (Codex), and real-time Anthropic &rarr; OpenAI SSE translation.</li>
+            <li>DevTools Token Inspector with Context Anatomy bar, Agent Session tracking, and gzip-compressed SQLite payload logging.</li>
+            <li>JCEF embedded dashboard with graceful Swing fallback, Status Bar live stats widget, and integrated terminal env injection.</li>
+        </ul>
+    ]]></change-notes>
 
     <depends>com.intellij.modules.platform</depends>
     <depends optional="true" config-file="shande-terminal.xml">org.jetbrains.plugins.terminal</depends>

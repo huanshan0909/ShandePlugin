@@ -40,10 +40,6 @@ intellijPlatform {
         id = "com.shande.switch"
         name = "Shande Switch"
         version = project.version.toString()
-        description = """
-            All-in-one Multi-API Router, Failover Manager & DevTools-grade Token/Session Inspector
-            for Claude Code, Codex, and custom Python/AI API workflows.
-        """.trimIndent()
         ideaVersion {
             sinceBuild = "242"
             untilBuild = provider { null }
@@ -54,10 +50,10 @@ intellijPlatform {
 
 tasks {
     prepareSandbox {
-        val coreExe = rootProject.file("../core/shande-core.exe")
-        if (coreExe.exists()) {
-            from(coreExe) {
-                into("${pluginName.get()}/bin/win32-x64")
+        val binRoot = rootProject.file("../vscode-ext/bin")
+        if (binRoot.exists()) {
+            from(binRoot) {
+                into("${pluginName.get()}/bin")
             }
         }
     }
