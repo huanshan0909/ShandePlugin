@@ -1,7 +1,7 @@
 <idea-plugin>
     <id>com.shande.switch</id>
     <name>Shande Switch</name>
-    <vendor email="huanshan0909@users.noreply.github.com" url="https://github.com/huanshan0909/-ShandePlugin">Shande Switch</vendor>
+    <vendor email="huanshan0909@users.noreply.github.com" url="https://github.com/huanshan0909/ShandePlugin">Shande Switch</vendor>
 
     <description><![CDATA[
         <b>Shande Switch</b> is an all-in-one Multi-API Gateway, Project-Isolated Router, and DevTools-grade Token &amp; Agent Session Inspector for <b>Claude Code</b>, <b>Codex CLI</b>, and custom Anthropic/OpenAI SDK workflows.<br/><br/>
@@ -15,6 +15,25 @@
     ]]></description>
 
     <change-notes><![CDATA[
+        <h3>0.2.1</h3>
+        <ul>
+            <li>Strict protocol filtering in Sidebar Quick Switcher (Anthropic tab shows only Anthropic providers; OpenAI/Codex tab shows only OpenAI providers).</li>
+            <li>Defaulted to crisp Light theme with ClearType-sharp typography, replaced dark purple tint with clean neutral charcoal &amp; blue palette, and persisted theme preference.</li>
+        </ul>
+        <h3>0.2.0</h3>
+        <ul>
+            <li>Added zero-invasive local session watcher for Codex (<code>~/.codex/sessions</code>) and Claude Code (<code>~/.claude/projects</code>) — full token &amp; conversation inspection even when using direct URLs without proxy.</li>
+            <li>Dedicated compact IDE Sidebar Mode (<code>?mode=sidebar</code>) with 0px horizontal overflow, quick provider switching, manual refresh, and click-to-inspect deep links to full Web DevTools.</li>
+            <li>Non-destructive Codex <code>config.toml</code> patching + explicit Direct Switch vs Local Proxy mode.</li>
+            <li>Fixed SQLite trend chart timestamps, HTML5 billing multiplier validation, inline 2-step deletion (no blocked <code>window.confirm</code>), Chinese profile slugs, Inspector right-edge wrapping, JCEF external popup handling, and automatic Core daemon version upgrade.</li>
+        </ul>
+        <h3>0.1.1</h3>
+        <ul>
+            <li>Fixed JCEF blank panel initialization in PyCharm 2025+ with auto-retry and native JetBrains New UI title actions.</li>
+            <li>Redesigned Dual-Node API Switch sidebar &amp; Marketplace icons with proper Dark/Light theme contrast.</li>
+            <li>Added full Chinese / English (中文 / EN) switching across PyCharm menus, Status Bar popup, and embedded Web UI.</li>
+            <li>Polished narrow-panel embedded Web UI layout, KPI cards, quick proxy endpoints bar, and provider presets.</li>
+        </ul>
         <h3>0.1.0</h3>
         <ul>
             <li>Initial release with bundled multi-platform <code>shande-core</code> daemon (Windows, macOS Apple Silicon/Intel, Linux).</li>

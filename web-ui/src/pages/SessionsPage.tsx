@@ -44,7 +44,7 @@ export const SessionsPage: React.FC<Props> = ({ lang, refreshTick, onInspectRequ
 
       <div className="grid grid-cols-1 lg:grid-cols-[320px,1fr] gap-4 min-h-[540px]">
         {/* Left: Session List */}
-        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111723] overflow-hidden flex flex-col">
+        <div className="rounded-xl border border-slate-200 dark:border-[#393b40] bg-white dark:bg-[#2b2d30] overflow-hidden flex flex-col">
           <div className="divide-y divide-slate-100 dark:divide-slate-800/70 overflow-y-auto max-h-[680px]">
             {sessions.length === 0 ? (
               <div className="p-8 text-center text-xs text-slate-500">{t(lang, 'noDataYet')}</div>
@@ -81,7 +81,7 @@ export const SessionsPage: React.FC<Props> = ({ lang, refreshTick, onInspectRequ
         </div>
 
         {/* Right: Session Growth Curve & Turns */}
-        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111723] p-4 space-y-4">
+        <div className="rounded-xl border border-slate-200 dark:border-[#393b40] bg-white dark:bg-[#2b2d30] p-4 space-y-4">
           {!detail ? (
             <div className="h-full flex flex-col items-center justify-center text-xs text-slate-500 gap-2 py-16">
               <Layers className="w-6 h-6 opacity-40" />
@@ -89,7 +89,7 @@ export const SessionsPage: React.FC<Props> = ({ lang, refreshTick, onInspectRequ
             </div>
           ) : (
             <>
-              <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-100 dark:border-slate-800 pb-3">
+              <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-100 dark:border-[#393b40] pb-3">
                 <div className="space-y-1 min-w-0">
                   <div className="font-semibold text-sm">{detail.title}</div>
                   <div className="flex flex-wrap gap-2 text-[11px] font-mono text-slate-500">
@@ -113,13 +113,13 @@ export const SessionsPage: React.FC<Props> = ({ lang, refreshTick, onInspectRequ
                     {t(lang, 'contextCurve')}
                   </span>
                   <div className="flex items-center gap-3 text-[10px] text-slate-500">
-                    <span className="flex items-center gap-1"><i className="w-2.5 h-2.5 rounded-sm bg-emerald-500 inline-block" />Cache Read</span>
-                    <span className="flex items-center gap-1"><i className="w-2.5 h-2.5 rounded-sm bg-amber-400 inline-block" />Cache Write</span>
-                    <span className="flex items-center gap-1"><i className="w-2.5 h-2.5 rounded-sm bg-indigo-500 inline-block" />Uncached Input</span>
+                    <span className="flex items-center gap-1"><i className="w-2.5 h-2.5 rounded-sm bg-emerald-500 inline-block" />{lang === 'zh' ? '缓存命中读' : 'Cache Read'}</span>
+                    <span className="flex items-center gap-1"><i className="w-2.5 h-2.5 rounded-sm bg-amber-400 inline-block" />{lang === 'zh' ? '缓存写入' : 'Cache Write'}</span>
+                    <span className="flex items-center gap-1"><i className="w-2.5 h-2.5 rounded-sm bg-indigo-500 inline-block" />{lang === 'zh' ? '未缓存输入' : 'Uncached Input'}</span>
                   </div>
                 </div>
 
-                <div className="h-36 flex items-end gap-1.5 p-3 rounded-lg bg-slate-50 dark:bg-slate-900/70 border border-slate-200/70 dark:border-slate-800">
+                <div className="h-36 flex items-end gap-1.5 p-3 rounded-lg bg-slate-50 dark:bg-slate-900/70 border border-slate-200/70 dark:border-[#393b40]">
                   {turns.map((turn, idx) => {
                     const eff = turn.input_tokens + turn.cache_read_tokens + turn.cache_write_tokens;
                     const hPct = Math.max(6, (eff / maxCtx) * 100);
@@ -151,14 +151,14 @@ export const SessionsPage: React.FC<Props> = ({ lang, refreshTick, onInspectRequ
               <div className="overflow-x-auto">
                 <table className="w-full text-xs">
                   <thead>
-                    <tr className="text-[10px] uppercase text-slate-500 border-b border-slate-200 dark:border-slate-800 text-left">
+                    <tr className="text-[10px] uppercase text-slate-500 border-b border-slate-200 dark:border-[#393b40] text-left">
                       <th className="py-2 pr-2">#</th>
-                      <th className="py-2 pr-2">Time</th>
-                      <th className="py-2 pr-2">Model / Provider</th>
-                      <th className="py-2 pr-2 text-right">Ctx (In/CR/CW)</th>
-                      <th className="py-2 pr-2 text-right">Out</th>
-                      <th className="py-2 pr-2 text-right">Cache%</th>
-                      <th className="py-2 pr-2 text-right">Cost</th>
+                      <th className="py-2 pr-2">{t(lang, 'colTime')}</th>
+                      <th className="py-2 pr-2">{t(lang, 'colModelProvider')}</th>
+                      <th className="py-2 pr-2 text-right">{t(lang, 'colCtx')}</th>
+                      <th className="py-2 pr-2 text-right">{t(lang, 'colOut')}</th>
+                      <th className="py-2 pr-2 text-right">{t(lang, 'colCache')}</th>
+                      <th className="py-2 pr-2 text-right">{t(lang, 'colCost')}</th>
                       <th className="py-2 text-right"></th>
                     </tr>
                   </thead>

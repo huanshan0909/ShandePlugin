@@ -57,6 +57,7 @@ func main() {
 	defer store.Close()
 
 	srv := server.New(cfgMgr, store)
+	srv.SetListenAddr(host, port)
 	httpSrv := &http.Server{
 		Addr:              addr,
 		Handler:           srv.Handler(),
@@ -72,9 +73,10 @@ func main() {
 	writeDaemonInfo(daemonFile, host, port)
 	defer os.Remove(daemonFile)
 
-	// Background payload retention janitor
+	// Background payload retention janitor + local Codex/Claude session watcher
 	janitorCtx, janitorCancel := context.WithCancel(context.Background())
 	defer janitorCancel()
+	srv.StartBackground(janitorCtx)
 	go func() {
 		ticker := time.NewTicker(30 * time.Minute)
 		defer ticker.Stop()
@@ -89,6 +91,14 @@ func main() {
 		}
 	}()
 
+	stopCh := make(chan struct{}, 1)
+	srv.SetShutdownHook(func() {
+		select {
+		case stopCh <- struct{}{}:
+		default:
+		}
+	})
+
 	go func() {
 		log.Printf("Shande Switch Core v%s listening on http://%s (data: %s)", server.CoreVersion, addr, cfgMgr.DataDir())
 		if err := httpSrv.Serve(ln); err != nil && err != http.ErrServerClosed {
@@ -98,7 +108,10 @@ func main() {
 
 	sigCh := make(chan os.Signal, 1)
 	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
-	<-sigCh
+	select {
+	case <-sigCh:
+	case <-stopCh:
+	}
 
 	log.Println("Shutting down shande-core...")
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

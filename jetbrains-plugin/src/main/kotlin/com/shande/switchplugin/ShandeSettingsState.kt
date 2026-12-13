@@ -6,6 +6,7 @@ import com.intellij.openapi.components.Service
 import com.intellij.openapi.components.State
 import com.intellij.openapi.components.Storage
 import com.intellij.openapi.project.Project
+import java.util.Locale
 
 @Service(Service.Level.APP)
 @State(name = "ShandeSwitchAppSettings", storages = [Storage("shande-switch.xml")])
@@ -15,6 +16,7 @@ class ShandeAppSettings : PersistentStateComponent<ShandeAppSettings.State> {
         var port: Int = 18765,
         var autoStart: Boolean = true,
         var injectTerminalEnv: Boolean = true,
+        var language: String = if (Locale.getDefault().language.equals("zh", ignoreCase = true)) "zh" else "en",
         var customBinaryPath: String = ""
     )
 

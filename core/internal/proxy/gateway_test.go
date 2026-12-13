@@ -250,3 +250,48 @@ func TestGatewayCrossProtocolAndOpenAIResponses(t *testing.T) {
 	}
 	fmt.Printf("Overview verified: reqs=%d cost=$%.6f cache_hit=%.1f%%\n", stats.TotalRequests, stats.TotalCostUSD, stats.CacheHitRate*100)
 }
+
+func TestPromoteProviderAndShutdownHook(t *testing.T) {
+	tmpDir := t.TempDir()
+	cfgMgr, _ := config.NewManager(tmpDir)
+	store, _ := storage.Open(tmpDir)
+	defer store.Close()
+
+	p1, _ := cfgMgr.UpsertProvider(config.Provider{Name: "P1", Protocol: config.ProtocolAnthropic, BaseURL: "https://a.test", Enabled: true})
+	p2, _ := cfgMgr.UpsertProvider(config.Provider{Name: "P2", Protocol: config.ProtocolAnthropic, BaseURL: "https://b.test", Enabled: true})
+
+	prof, _ := cfgMgr.FindProfileBySlug("default")
+	prof.AnthropicRoute.ProviderIDs = []string{p1.ID, p2.ID}
+	_, _ = cfgMgr.UpsertProfile(prof)
+
+	srv := server.New(cfgMgr, store)
+	shutdownCalled := make(chan bool, 1)
+	srv.SetShutdownHook(func() { shutdownCalled <- true })
+
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	// 1. Promote P2 to primary
+	resp, err := http.Post(ts.URL+"/api/v1/profiles/default/promote", "application/json", bytes.NewBufferString(fmt.Sprintf(`{"protocol":"anthropic","provider_id":%q}`, p2.ID)))
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("promote failed: err=%v status=%v", err, resp)
+	}
+	resp.Body.Close()
+
+	updated, _ := cfgMgr.FindProfileBySlug("default")
+	if len(updated.AnthropicRoute.ProviderIDs) < 2 || updated.AnthropicRoute.ProviderIDs[0] != p2.ID {
+		t.Fatalf("expected P2 promoted to index 0, got %+v", updated.AnthropicRoute.ProviderIDs)
+	}
+
+	// 2. Shutdown hook
+	resp2, err := http.Post(ts.URL+"/api/v1/shutdown", "application/json", nil)
+	if err != nil || resp2.StatusCode != http.StatusOK {
+		t.Fatalf("shutdown failed: err=%v", err)
+	}
+	resp2.Body.Close()
+	select {
+	case <-shutdownCalled:
+	case <-time.After(1 * time.Second):
+		t.Fatal("shutdown hook was not triggered")
+	}
+}

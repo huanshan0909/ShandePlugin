@@ -14,6 +14,7 @@ import {
 import { api, fmtCost, fmtPct, fmtTime, fmtTokens } from '../api';
 import { Lang, t } from '../i18n';
 import type { AppConfig, RequestDetail, RequestRecord, TimelineItem } from '../types';
+import { copyToClipboard } from '../utils/clipboard';
 
 interface Props {
   lang: Lang;
@@ -35,9 +36,12 @@ export const InspectorPage: React.FC<Props> = ({ lang, config, privacyMask, init
 
   const loadList = async () => {
     const res = await api.listRequests({ profile, status: statusOnly, q: search, limit: 80 });
-    setItems(res.items ?? []);
-    if (!selectedId && res.items?.length) {
-      setSelectedId(res.items[0].id);
+    const list = res.items ?? [];
+    setItems(list);
+    if (list.length === 0) {
+      setSelectedId('');
+    } else if (!selectedId || !list.some((x) => x.id === selectedId)) {
+      setSelectedId(list[0].id);
     }
   };
 
@@ -58,7 +62,7 @@ export const InspectorPage: React.FC<Props> = ({ lang, config, privacyMask, init
   }, [selectedId]);
 
   const copyRaw = (txt: string) => {
-    navigator.clipboard.writeText(txt);
+    copyToClipboard(txt);
     setCopied(true);
     setTimeout(() => setCopied(false), 1500);
   };
@@ -75,21 +79,21 @@ export const InspectorPage: React.FC<Props> = ({ lang, config, privacyMask, init
     <div className="space-y-3">
       {/* Toolbar */}
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <h2 className="text-lg font-semibold tracking-tight">{t(lang, 'inspectorTitle')}</h2>
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="relative">
+        <h2 className="text-sm sm:text-base font-semibold tracking-tight">{t(lang, 'inspectorTitle')}</h2>
+        <div className="flex flex-wrap items-center gap-1.5 w-full sm:w-auto">
+          <div className="relative flex-1 min-w-[140px] sm:flex-none">
             <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
             <input
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               placeholder={t(lang, 'searchPlaceholder')}
-              className="pl-8 pr-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-xs w-52"
+              className="pl-8 pr-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#393b40] bg-white dark:bg-slate-900 text-xs w-full sm:w-48"
             />
           </div>
           <select
             value={profile}
             onChange={(e) => setProfile(e.target.value)}
-            className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-2 py-1.5 text-xs"
+            className="rounded-lg border border-slate-200 dark:border-[#393b40] bg-white dark:bg-slate-900 px-2 py-1.5 text-xs"
           >
             <option value="">{t(lang, 'allProfiles')}</option>
             {config.profiles.map((p) => (
@@ -99,15 +103,15 @@ export const InspectorPage: React.FC<Props> = ({ lang, config, privacyMask, init
           <select
             value={statusOnly}
             onChange={(e) => setStatusOnly(e.target.value)}
-            className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-2 py-1.5 text-xs"
+            className="rounded-lg border border-slate-200 dark:border-[#393b40] bg-white dark:bg-slate-900 px-2 py-1.5 text-xs"
           >
-            <option value="">All Status</option>
-            <option value="ok">2xx OK</option>
-            <option value="error">Errors</option>
+            <option value="">{t(lang, 'statusAll')}</option>
+            <option value="ok">{t(lang, 'statusOk')}</option>
+            <option value="error">{t(lang, 'statusErr')}</option>
           </select>
           <button
             onClick={() => loadList()}
-            className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-800 hover:bg-slate-100 dark:hover:bg-slate-800"
+            className="p-1.5 rounded-lg border border-slate-200 dark:border-[#393b40] hover:bg-slate-100 dark:hover:bg-slate-800"
           >
             <RefreshCw className="w-3.5 h-3.5" />
           </button>
@@ -115,9 +119,9 @@ export const InspectorPage: React.FC<Props> = ({ lang, config, privacyMask, init
       </div>
 
       {/* Split DevTools Panes */}
-      <div className="grid grid-cols-1 xl:grid-cols-[390px,1fr] gap-3.5 items-start">
+      <div className="grid grid-cols-1 xl:grid-cols-[380px,minmax(0,1fr)] gap-3.5 items-start">
         {/* Left: Request Stream */}
-        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111723] overflow-hidden">
+        <div className="rounded-xl border border-slate-200 dark:border-[#393b40] bg-white dark:bg-[#2b2d30] overflow-hidden min-w-0">
           <div className="divide-y divide-slate-100 dark:divide-slate-800/70 max-h-[72vh] overflow-y-auto">
             {items.length === 0 ? (
               <div className="p-8 text-center text-xs text-slate-500">{t(lang, 'noDataYet')}</div>
@@ -178,7 +182,7 @@ export const InspectorPage: React.FC<Props> = ({ lang, config, privacyMask, init
         </div>
 
         {/* Right: Deep Token & Payload Detail */}
-        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111723] p-4 space-y-4 min-h-[60vh]">
+        <div className="rounded-xl border border-slate-200 dark:border-[#393b40] bg-white dark:bg-[#2b2d30] p-4 space-y-4 min-h-[60vh] min-w-0 overflow-hidden">
           {!detail ? (
             <div className="h-96 flex items-center justify-center text-xs text-slate-500 text-center px-6">
               {t(lang, 'selectRequestHint')}
@@ -186,7 +190,7 @@ export const InspectorPage: React.FC<Props> = ({ lang, config, privacyMask, init
           ) : (
             <>
               {/* Summary Header */}
-              <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-100 dark:border-slate-800 pb-3">
+              <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-100 dark:border-[#393b40] pb-3">
                 <div className="space-y-1">
                   <div className="flex items-center gap-2 flex-wrap">
                     <span className="font-mono text-sm font-bold">{detail.model_actual || detail.model_requested}</span>
@@ -222,7 +226,7 @@ export const InspectorPage: React.FC<Props> = ({ lang, config, privacyMask, init
                 <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-2.5 text-xs space-y-1">
                   <div className="flex items-center gap-1.5 font-semibold text-amber-400">
                     <AlertTriangle className="w-3.5 h-3.5" />
-                    {t(lang, 'failoverHappened')} ({detail.failover_trace.length} retries)
+                    {t(lang, 'failoverHappened')} ({detail.failover_trace.length} {t(lang, 'retries')})
                   </div>
                   {detail.failover_trace.map((att, i) => (
                     <div key={i} className="font-mono text-[11px] text-amber-200/80">
@@ -234,18 +238,18 @@ export const InspectorPage: React.FC<Props> = ({ lang, config, privacyMask, init
 
               {/* Token Metrics Pills */}
               <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 font-mono text-xs">
-                <MetricPill label="Input (Uncached)" value={fmtTokens(detail.input_tokens)} color="text-indigo-400" />
-                <MetricPill label="Cache Read" value={fmtTokens(detail.cache_read_tokens)} sub={fmtPct(detail.cache_hit_rate)} color="text-emerald-400" />
-                <MetricPill label="Cache Write" value={fmtTokens(detail.cache_write_tokens)} color="text-amber-400" />
-                <MetricPill label="Output" value={fmtTokens(detail.output_tokens)} color="text-sky-400" />
-                <MetricPill label="Thinking" value={fmtTokens(detail.reasoning_tokens)} color="text-purple-400" />
+                <MetricPill label={t(lang, 'metricInput')} value={fmtTokens(detail.input_tokens)} color="text-indigo-400" />
+                <MetricPill label={t(lang, 'metricCacheRead')} value={fmtTokens(detail.cache_read_tokens)} sub={fmtPct(detail.cache_hit_rate)} color="text-emerald-400" />
+                <MetricPill label={t(lang, 'metricCacheWrite')} value={fmtTokens(detail.cache_write_tokens)} color="text-amber-400" />
+                <MetricPill label={t(lang, 'metricOutput')} value={fmtTokens(detail.output_tokens)} color="text-sky-400" />
+                <MetricPill label={t(lang, 'metricThinking')} value={fmtTokens(detail.reasoning_tokens)} color="text-purple-400" />
               </div>
 
               {/* Context Anatomy Stacked Bar */}
               <ContextAnatomyBar detail={detail} lang={lang} />
 
               {/* Sub-tabs */}
-              <div className="flex items-center justify-between border-b border-slate-200 dark:border-slate-800">
+              <div className="flex items-center justify-between border-b border-slate-200 dark:border-[#393b40]">
                 <div className="flex gap-1">
                   {[
                     { id: 'timeline', label: t(lang, 'tabTimeline') },
@@ -285,7 +289,7 @@ export const InspectorPage: React.FC<Props> = ({ lang, config, privacyMask, init
               {/* Tab Content */}
               {!detail.payload ? (
                 <div className="py-10 text-center text-xs text-slate-500">
-                  Raw payload pruned or unavailable.
+                  {t(lang, 'payloadUnavailable')}
                 </div>
               ) : tab === 'timeline' ? (
                 <div className="space-y-2 max-h-[55vh] overflow-y-auto pr-1">
@@ -325,7 +329,7 @@ export const InspectorPage: React.FC<Props> = ({ lang, config, privacyMask, init
 };
 
 const MetricPill: React.FC<{ label: string; value: string; sub?: string; color: string }> = ({ label, value, sub, color }) => (
-  <div className="rounded-lg bg-slate-50 dark:bg-slate-900/80 border border-slate-200/70 dark:border-slate-800 px-2.5 py-2">
+  <div className="rounded-lg bg-slate-50 dark:bg-slate-900/80 border border-slate-200/70 dark:border-[#393b40] px-2.5 py-2">
     <div className="text-[10px] font-sans text-slate-500">{label}</div>
     <div className={`text-sm font-bold ${color}`}>
       {value} {sub && <span className="text-[10px] font-normal opacity-80">({sub})</span>}
@@ -340,13 +344,14 @@ const ContextAnatomyBar: React.FC<{ detail: RequestDetail; lang: Lang }> = ({ de
     { key: 'hist', label: t(lang, 'ctxHistory'), val: detail.ctx_history_tokens, color: 'bg-indigo-500' },
     { key: 'cur', label: t(lang, 'ctxCurrent'), val: detail.ctx_current_tokens, color: 'bg-emerald-500' },
   ];
-  const sum = Math.max(1, parts.reduce((acc, p) => acc + p.val, 0));
+  const rawSum = parts.reduce((acc, p) => acc + p.val, 0);
+  const sum = Math.max(1, rawSum);
 
   return (
-    <div className="space-y-2 rounded-lg bg-slate-50 dark:bg-slate-900/60 border border-slate-200/70 dark:border-slate-800 p-3">
+    <div className="space-y-2 rounded-lg bg-slate-50 dark:bg-slate-900/60 border border-slate-200/70 dark:border-[#393b40] p-3 min-w-0">
       <div className="flex items-center justify-between text-[11px]">
         <span className="font-medium text-slate-500">{t(lang, 'contextAnatomy')}</span>
-        <span className="font-mono text-slate-400">Total Ctx: {fmtTokens(sum)}</span>
+        <span className="font-mono text-slate-400">Total Ctx: {fmtTokens(rawSum)}</span>
       </div>
       <div className="h-3 w-full rounded-full overflow-hidden flex bg-slate-200 dark:bg-slate-800">
         {parts.map((p) =>
@@ -389,10 +394,10 @@ const TimelineCard: React.FC<{ item: TimelineItem; privacyMask: boolean }> = ({ 
   };
 
   return (
-    <div className="rounded-lg border border-slate-200 dark:border-slate-800/80 bg-slate-50/70 dark:bg-slate-900/50 overflow-hidden">
+    <div className="rounded-lg border border-slate-200 dark:border-[#393b40]/80 bg-slate-50/70 dark:bg-slate-900/50 overflow-hidden min-w-0">
       <button
         onClick={() => setOpen(!open)}
-        className="w-full flex items-center justify-between gap-2 px-3 py-2 text-left hover:bg-slate-100/70 dark:hover:bg-slate-800/40"
+        className="w-full flex items-center justify-between gap-2 px-3 py-2 text-left hover:bg-slate-100/70 dark:hover:bg-slate-800/40 min-w-0"
       >
         <div className="flex items-center gap-2 min-w-0">
           {open ? <ChevronDown className="w-3.5 h-3.5 text-slate-500 shrink-0" /> : <ChevronRight className="w-3.5 h-3.5 text-slate-500 shrink-0" />}
@@ -415,7 +420,7 @@ const TimelineCard: React.FC<{ item: TimelineItem; privacyMask: boolean }> = ({ 
         </div>
       </button>
       {open && (
-        <pre className={`px-3 pb-3 pt-1 text-xs font-mono whitespace-pre-wrap break-words text-slate-700 dark:text-slate-300 border-t border-slate-200/60 dark:border-slate-800/60 max-h-96 overflow-y-auto ${privacyMask && item.role === 'system' ? 'privacy-blur' : ''}`}>
+        <pre className={`px-3 pb-3 pt-1 text-xs font-mono whitespace-pre-wrap break-words text-slate-700 dark:text-slate-300 border-t border-slate-200/60 dark:border-[#393b40]/60 max-h-96 overflow-y-auto ${privacyMask && item.role === 'system' ? 'privacy-blur' : ''}`}>
           {item.content}
         </pre>
       )}

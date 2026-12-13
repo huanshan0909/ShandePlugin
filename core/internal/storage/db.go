@@ -138,6 +138,8 @@ type ModelBreakdown struct {
 	InputTokens  int64   `json:"input_tokens"`
 	OutputTokens int64   `json:"output_tokens"`
 	CacheRead    int64   `json:"cache_read_tokens"`
+	CacheWrite   int64   `json:"cache_write_tokens"`
+	TotalTokens  int64   `json:"total_tokens"`
 	CostUSD      float64 `json:"cost_usd"`
 }
 
@@ -267,17 +269,60 @@ CREATE INDEX IF NOT EXISTS idx_payloads_created ON payloads(created_at ASC);
 	return err
 }
 
+func fmtDBTime(t time.Time) string {
+	return t.UTC().Format(time.RFC3339Nano)
+}
+
+func parseDBTime(v any) time.Time {
+	switch x := v.(type) {
+	case time.Time:
+		return x.UTC()
+	case string:
+		for _, layout := range []string{
+			time.RFC3339Nano,
+			time.RFC3339,
+			"2006-01-02 15:04:05.999999999 -0700 MST",
+			"2006-01-02 15:04:05 -0700 MST",
+			"2006-01-02 15:04:05",
+		} {
+			if t, err := time.Parse(layout, x); err == nil {
+				return t.UTC()
+			}
+		}
+	case []byte:
+		return parseDBTime(string(x))
+	}
+	return time.Now().UTC()
+}
+
 // ResolveOrCreateSession groups consecutive agent loop requests sharing a profile + fingerprint within 45 minutes.
 func (s *Store) ResolveOrCreateSession(profileSlug, clientType, fingerprint, title string, now time.Time) (string, error) {
+	return s.resolveSession(profileSlug, clientType, fingerprint, title, now, true)
+}
+
+// ResolveExactSession groups all turns belonging to the same local JSONL session file without a 45-min split window.
+func (s *Store) ResolveExactSession(profileSlug, clientType, fingerprint, title string, now time.Time) (string, error) {
+	return s.resolveSession(profileSlug, clientType, fingerprint, title, now, false)
+}
+
+func (s *Store) resolveSession(profileSlug, clientType, fingerprint, title string, now time.Time, enforceWindow bool) (string, error) {
 	if fingerprint == "" {
 		fingerprint = "anon"
 	}
-	cutoff := now.Add(-45 * time.Minute)
 	var existingID string
-	err := s.db.QueryRow(
-		`SELECT id FROM sessions WHERE profile_slug = ? AND fingerprint = ? AND last_active_at >= ? ORDER BY last_active_at DESC LIMIT 1`,
-		profileSlug, fingerprint, cutoff.UTC(),
-	).Scan(&existingID)
+	var err error
+	if enforceWindow {
+		cutoff := fmtDBTime(now.Add(-45 * time.Minute))
+		err = s.db.QueryRow(
+			`SELECT id FROM sessions WHERE profile_slug = ? AND fingerprint = ? AND last_active_at >= ? ORDER BY last_active_at DESC LIMIT 1`,
+			profileSlug, fingerprint, cutoff,
+		).Scan(&existingID)
+	} else {
+		err = s.db.QueryRow(
+			`SELECT id FROM sessions WHERE profile_slug = ? AND fingerprint = ? ORDER BY last_active_at DESC LIMIT 1`,
+			profileSlug, fingerprint,
+		).Scan(&existingID)
+	}
 	if err == nil && existingID != "" {
 		return existingID, nil
 	}
@@ -286,15 +331,36 @@ func (s *Store) ResolveOrCreateSession(profileSlug, clientType, fingerprint, tit
 	}
 
 	sid := "sess-" + uuid.NewString()[:10]
+	tsStr := fmtDBTime(now)
 	_, err = s.db.Exec(
 		`INSERT INTO sessions (id, profile_slug, client_type, title, fingerprint, started_at, last_active_at)
 		 VALUES (?, ?, ?, ?, ?, ?, ?)`,
-		sid, profileSlug, clientType, title, fingerprint, now.UTC(), now.UTC(),
+		sid, profileSlug, clientType, title, fingerprint, tsStr, tsStr,
 	)
 	if err != nil {
 		return "", err
 	}
 	return sid, nil
+}
+
+func (s *Store) RequestExists(id string) bool {
+	var exists int
+	err := s.db.QueryRow(`SELECT 1 FROM requests WHERE id = ? LIMIT 1`, id).Scan(&exists)
+	return err == nil && exists == 1
+}
+
+// RecordRequestIfNotExists inserts a request idempotently (returns true if newly inserted).
+func (s *Store) RecordRequestIfNotExists(rec RequestRecord, payload *RequestPayload) (bool, error) {
+	if s.RequestExists(rec.ID) {
+		return false, nil
+	}
+	if err := s.RecordRequest(rec, payload); err != nil {
+		if strings.Contains(err.Error(), "UNIQUE constraint") {
+			return false, nil
+		}
+		return false, err
+	}
+	return true, nil
 }
 
 func (s *Store) RecordRequest(rec RequestRecord, payload *RequestPayload) error {
@@ -315,6 +381,7 @@ func (s *Store) RecordRequest(rec RequestRecord, payload *RequestPayload) error 
 		}
 	}
 
+	tsStr := fmtDBTime(rec.CreatedAt)
 	_, err = tx.Exec(`
 		INSERT INTO requests (
 			id, session_id, profile_slug, client_type, protocol_in, protocol_out, translated,
@@ -331,7 +398,7 @@ func (s *Store) RecordRequest(rec RequestRecord, payload *RequestPayload) error 
 		rec.InputTokens, rec.OutputTokens, rec.CacheWriteTokens, rec.CacheReadTokens, rec.ReasoningTokens, rec.TotalTokens,
 		rec.CacheHitRate, rec.CostUSD, rec.CacheSavedUSD,
 		rec.CtxSystemTokens, rec.CtxToolsTokens, rec.CtxHistoryTokens, rec.CtxCurrentTokens,
-		traceJSON, rec.ErrorMessage, rec.CreatedAt.UTC(),
+		traceJSON, rec.ErrorMessage, tsStr,
 	)
 	if err != nil {
 		return err
@@ -340,7 +407,8 @@ func (s *Store) RecordRequest(rec RequestRecord, payload *RequestPayload) error 
 	effCtx := rec.InputTokens + rec.CacheWriteTokens + rec.CacheReadTokens
 	_, err = tx.Exec(`
 		UPDATE sessions SET
-			last_active_at = ?,
+			started_at = MIN(started_at, ?),
+			last_active_at = MAX(last_active_at, ?),
 			request_count = request_count + 1,
 			total_input_tokens = total_input_tokens + ?,
 			total_output_tokens = total_output_tokens + ?,
@@ -351,7 +419,7 @@ func (s *Store) RecordRequest(rec RequestRecord, payload *RequestPayload) error 
 			total_cache_saved_usd = total_cache_saved_usd + ?,
 			max_context_tokens = MAX(max_context_tokens, ?)
 		WHERE id = ?`,
-		rec.CreatedAt.UTC(),
+		tsStr, tsStr,
 		rec.InputTokens, rec.OutputTokens, rec.CacheReadTokens, rec.CacheWriteTokens, rec.ReasoningTokens,
 		rec.CostUSD, rec.CacheSavedUSD, effCtx, rec.SessionID,
 	)
@@ -370,7 +438,7 @@ func (s *Store) RecordRequest(rec RequestRecord, payload *RequestPayload) error 
 		_, err = tx.Exec(`
 			INSERT INTO payloads (request_id, request_headers_json, request_body_gz, response_headers_json, response_body_gz, parsed_timeline_gz, size_bytes, created_at)
 			VALUES (?,?,?,?,?,?,?,?)`,
-			rec.ID, string(reqH), reqGz, string(respH), respGz, tlGz, sizeBytes, rec.CreatedAt.UTC(),
+			rec.ID, string(reqH), reqGz, string(respH), respGz, tlGz, sizeBytes, tsStr,
 		)
 		if err != nil {
 			return err
@@ -512,13 +580,16 @@ func (s *Store) ListSessions(profileSlug string, limit, offset int) ([]SessionSu
 	out := make([]SessionSummary, 0, limit)
 	for rows.Next() {
 		var sm SessionSummary
+		var startedRaw, activeRaw any
 		if err := rows.Scan(
-			&sm.ID, &sm.ProfileSlug, &sm.ClientType, &sm.Title, &sm.Fingerprint, &sm.StartedAt, &sm.LastActiveAt,
+			&sm.ID, &sm.ProfileSlug, &sm.ClientType, &sm.Title, &sm.Fingerprint, &startedRaw, &activeRaw,
 			&sm.RequestCount, &sm.TotalInputTokens, &sm.TotalOutputTokens, &sm.TotalCacheReadTokens,
 			&sm.TotalCacheWriteTokens, &sm.TotalReasoningTokens, &sm.TotalCostUSD, &sm.TotalCacheSavedUSD, &sm.MaxContextTokens,
 		); err != nil {
 			return nil, 0, err
 		}
+		sm.StartedAt = parseDBTime(startedRaw)
+		sm.LastActiveAt = parseDBTime(activeRaw)
 		out = append(out, sm)
 	}
 	return out, total, nil
@@ -526,18 +597,21 @@ func (s *Store) ListSessions(profileSlug string, limit, offset int) ([]SessionSu
 
 func (s *Store) GetSessionDetail(id string) (*SessionDetail, error) {
 	var sm SessionSummary
+	var startedRaw, activeRaw any
 	err := s.db.QueryRow(`SELECT
 		id, profile_slug, client_type, title, fingerprint, started_at, last_active_at,
 		request_count, total_input_tokens, total_output_tokens, total_cache_read_tokens,
 		total_cache_write_tokens, total_reasoning_tokens, total_cost_usd, total_cache_saved_usd, max_context_tokens
 	FROM sessions WHERE id = ?`, id).Scan(
-		&sm.ID, &sm.ProfileSlug, &sm.ClientType, &sm.Title, &sm.Fingerprint, &sm.StartedAt, &sm.LastActiveAt,
+		&sm.ID, &sm.ProfileSlug, &sm.ClientType, &sm.Title, &sm.Fingerprint, &startedRaw, &activeRaw,
 		&sm.RequestCount, &sm.TotalInputTokens, &sm.TotalOutputTokens, &sm.TotalCacheReadTokens,
 		&sm.TotalCacheWriteTokens, &sm.TotalReasoningTokens, &sm.TotalCostUSD, &sm.TotalCacheSavedUSD, &sm.MaxContextTokens,
 	)
 	if err != nil {
 		return nil, err
 	}
+	sm.StartedAt = parseDBTime(startedRaw)
+	sm.LastActiveAt = parseDBTime(activeRaw)
 	rows, err := s.db.Query(`SELECT
 		id, session_id, profile_slug, client_type, protocol_in, protocol_out, translated,
 		provider_id, provider_name, model_requested, model_actual, endpoint, status_code, stream,
@@ -563,16 +637,22 @@ func (s *Store) GetSessionDetail(id string) (*SessionDetail, error) {
 	return &SessionDetail{SessionSummary: sm, Turns: turns}, nil
 }
 
+// GetOverviewStats aggregates usage. rangeHours == 0 means All Time.
 func (s *Store) GetOverviewStats(rangeHours int, profileSlug string) (*OverviewStats, error) {
-	if rangeHours <= 0 {
-		rangeHours = 24
+	var conds []string
+	var args []any
+	if rangeHours > 0 {
+		since := fmtDBTime(time.Now().UTC().Add(-time.Duration(rangeHours) * time.Hour))
+		conds = append(conds, "created_at >= ?")
+		args = append(args, since)
 	}
-	since := time.Now().UTC().Add(-time.Duration(rangeHours) * time.Hour)
-	where := "WHERE created_at >= ?"
-	args := []any{since}
 	if profileSlug != "" {
-		where += " AND profile_slug = ?"
+		conds = append(conds, "profile_slug = ?")
 		args = append(args, profileSlug)
+	}
+	where := ""
+	if len(conds) > 0 {
+		where = "WHERE " + strings.Join(conds, " AND ")
 	}
 
 	st := &OverviewStats{
@@ -623,14 +703,14 @@ func (s *Store) GetOverviewStats(rangeHours int, profileSlug string) (*OverviewS
 		}
 	}
 
-	// By model
+	// By model (includes cache_read + cache_write + total_tokens accurately)
 	if rows, err := s.db.Query(`SELECT
-		model_actual, COUNT(*), SUM(input_tokens), SUM(output_tokens), SUM(cache_read_tokens), SUM(cost_usd)
+		model_actual, COUNT(*), SUM(input_tokens), SUM(output_tokens), SUM(cache_read_tokens), SUM(cache_write_tokens), SUM(total_tokens), SUM(cost_usd)
 	FROM requests `+where+` GROUP BY model_actual ORDER BY SUM(cost_usd) DESC LIMIT 20`, args...); err == nil {
 		defer rows.Close()
 		for rows.Next() {
 			var mb ModelBreakdown
-			if rows.Scan(&mb.Model, &mb.Requests, &mb.InputTokens, &mb.OutputTokens, &mb.CacheRead, &mb.CostUSD) == nil {
+			if rows.Scan(&mb.Model, &mb.Requests, &mb.InputTokens, &mb.OutputTokens, &mb.CacheRead, &mb.CacheWrite, &mb.TotalTokens, &mb.CostUSD) == nil {
 				st.ByModel = append(st.ByModel, mb)
 			}
 		}
@@ -649,13 +729,13 @@ func (s *Store) GetOverviewStats(rangeHours int, profileSlug string) (*OverviewS
 		}
 	}
 
-	// Time series (hourly for <= 48h, daily otherwise)
+	// Time series (hourly for <= 48h, daily for > 48h or All Time)
 	fmtStr := "%Y-%m-%d %H:00"
-	if rangeHours > 48 {
+	if rangeHours == 0 || rangeHours > 48 {
 		fmtStr = "%Y-%m-%d"
 	}
 	if rows, err := s.db.Query(`SELECT
-		strftime('`+fmtStr+`', created_at) AS bucket,
+		COALESCE(strftime('`+fmtStr+`', created_at), substr(created_at, 1, 10)) AS bucket,
 		COUNT(*), SUM(input_tokens), SUM(output_tokens), SUM(cache_read_tokens), SUM(cost_usd)
 	FROM requests `+where+` GROUP BY bucket ORDER BY bucket ASC`, args...); err == nil {
 		defer rows.Close()
@@ -671,7 +751,7 @@ func (s *Store) GetOverviewStats(rangeHours int, profileSlug string) (*OverviewS
 }
 
 func (s *Store) GetTodaySpendByProvider(providerID string) float64 {
-	startOfDay := time.Now().UTC().Truncate(24 * time.Hour)
+	startOfDay := fmtDBTime(time.Now().UTC().Truncate(24 * time.Hour))
 	var sum float64
 	_ = s.db.QueryRow(`SELECT COALESCE(SUM(cost_usd), 0) FROM requests WHERE provider_id = ? AND created_at >= ?`, providerID, startOfDay).Scan(&sum)
 	return sum
@@ -680,7 +760,7 @@ func (s *Store) GetTodaySpendByProvider(providerID string) float64 {
 func (s *Store) PruneOldPayloads(retentionDays, maxMB int) (int64, error) {
 	var deleted int64
 	if retentionDays > 0 {
-		cutoff := time.Now().UTC().AddDate(0, 0, -retentionDays)
+		cutoff := fmtDBTime(time.Now().UTC().AddDate(0, 0, -retentionDays))
 		res, err := s.db.Exec(`DELETE FROM payloads WHERE created_at < ?`, cutoff)
 		if err != nil {
 			return 0, err
@@ -711,6 +791,7 @@ func scanRequestRow(row scanner) (RequestRecord, error) {
 	var r RequestRecord
 	var translated, stream int
 	var traceJSON string
+	var createdRaw any
 	err := row.Scan(
 		&r.ID, &r.SessionID, &r.ProfileSlug, &r.ClientType, &r.ProtocolIn, &r.ProtocolOut, &translated,
 		&r.ProviderID, &r.ProviderName, &r.ModelRequested, &r.ModelActual, &r.Endpoint, &r.StatusCode, &stream,
@@ -718,11 +799,12 @@ func scanRequestRow(row scanner) (RequestRecord, error) {
 		&r.InputTokens, &r.OutputTokens, &r.CacheWriteTokens, &r.CacheReadTokens, &r.ReasoningTokens, &r.TotalTokens,
 		&r.CacheHitRate, &r.CostUSD, &r.CacheSavedUSD,
 		&r.CtxSystemTokens, &r.CtxToolsTokens, &r.CtxHistoryTokens, &r.CtxCurrentTokens,
-		&traceJSON, &r.ErrorMessage, &r.CreatedAt,
+		&traceJSON, &r.ErrorMessage, &createdRaw,
 	)
 	if err != nil {
 		return r, err
 	}
+	r.CreatedAt = parseDBTime(createdRaw)
 	r.Translated = translated != 0
 	r.Stream = stream != 0
 	if traceJSON != "" && traceJSON != "[]" {

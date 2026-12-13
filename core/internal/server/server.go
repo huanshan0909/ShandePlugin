@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/shande/shande-switch/core/internal/config"
+	"github.com/shande/shande-switch/core/internal/localwatch"
 	"github.com/shande/shande-switch/core/internal/proxy"
 	"github.com/shande/shande-switch/core/internal/router"
 	"github.com/shande/shande-switch/core/internal/storage"
@@ -17,16 +18,20 @@ import (
 	"github.com/shande/shande-switch/core/ui"
 )
 
-const CoreVersion = "0.1.0"
+const CoreVersion = "0.2.1"
 
 type Server struct {
-	cfgMgr  *config.Manager
-	store   *storage.Store
-	router  *router.Engine
-	gateway *proxy.Gateway
-	syncer  *syncer.Manager
-	wsHub   *WSHub
-	started time.Time
+	cfgMgr     *config.Manager
+	store      *storage.Store
+	router     *router.Engine
+	gateway    *proxy.Gateway
+	syncer     *syncer.Manager
+	watcher    *localwatch.Watcher
+	wsHub      *WSHub
+	started    time.Time
+	listenHost string
+	listenPort int
+	onShutdown func()
 }
 
 func New(cfgMgr *config.Manager, store *storage.Store) *Server {
@@ -34,6 +39,7 @@ func New(cfgMgr *config.Manager, store *storage.Store) *Server {
 	rt := router.NewEngine(cfgMgr)
 	gw := proxy.NewGateway(cfgMgr, rt, store, hub)
 	sy := syncer.NewManager(cfgMgr.DataDir(), cfgMgr)
+	wt := localwatch.NewWatcher(cfgMgr, store, hub)
 
 	s := &Server{
 		cfgMgr:  cfgMgr,
@@ -41,6 +47,7 @@ func New(cfgMgr *config.Manager, store *storage.Store) *Server {
 		router:  rt,
 		gateway: gw,
 		syncer:  sy,
+		watcher: wt,
 		wsHub:   hub,
 		started: time.Now().UTC(),
 	}
@@ -51,12 +58,29 @@ func New(cfgMgr *config.Manager, store *storage.Store) *Server {
 	return s
 }
 
+func (s *Server) StartBackground(ctx context.Context) {
+	if s.watcher != nil {
+		s.watcher.Start(ctx)
+	}
+}
+
+func (s *Server) SetListenAddr(host string, port int) {
+	s.listenHost = host
+	s.listenPort = port
+	s.syncer.SetListenAddr(host, port)
+}
+
+func (s *Server) SetShutdownHook(fn func()) {
+	s.onShutdown = fn
+}
+
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 
-	// Health & status
+	// Health, status & lifecycle
 	mux.HandleFunc("/healthz", s.handleHealth)
 	mux.HandleFunc("/api/v1/status", s.handleStatus)
+	mux.HandleFunc("/api/v1/shutdown", s.handleShutdown)
 	mux.HandleFunc("/api/v1/ws", s.wsHub.HandleWS)
 
 	// Config & settings
@@ -78,13 +102,15 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/v1/sessions", s.handleSessions)
 	mux.HandleFunc("/api/v1/sessions/", s.handleSessionByID)
 
-	// CLI Sync & Onboarding
+	// CLI Sync & Local Log Watcher
 	mux.HandleFunc("/api/v1/sync/detect", s.handleSyncDetect)
 	mux.HandleFunc("/api/v1/sync/import", s.handleSyncImport)
 	mux.HandleFunc("/api/v1/sync/apply", s.handleSyncApply)
+	mux.HandleFunc("/api/v1/sync/apply-direct", s.handleSyncApplyDirect)
 	mux.HandleFunc("/api/v1/sync/backups", s.handleSyncBackups)
 	mux.HandleFunc("/api/v1/sync/rollback", s.handleSyncRollback)
 	mux.HandleFunc("/api/v1/sync/env", s.handleSyncEnv)
+	mux.HandleFunc("/api/v1/localwatch/sync", s.handleLocalWatchSync)
 
 	// Static Web UI fallback
 	distFS, err := fs.Sub(ui.Assets, "dist")
@@ -133,14 +159,32 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func (s *Server) handleShutdown(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "version": CoreVersion})
+	if flusher, ok := w.(http.Flusher); ok {
+		flusher.Flush()
+	}
+	if s.onShutdown != nil {
+		go func() {
+			time.Sleep(100 * time.Millisecond)
+			s.onShutdown()
+		}()
+	}
+}
+
 func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 	cfg := s.cfgMgr.GetMasked()
+	host, port := s.effectiveAddr(cfg)
 	today, _ := s.store.GetOverviewStats(24, "")
 	cooldowns := s.router.CooldownSnapshot()
 	writeJSON(w, http.StatusOK, map[string]any{
 		"version":        CoreVersion,
-		"host":           cfg.Host,
-		"port":           cfg.Port,
+		"host":           host,
+		"port":           port,
 		"active_profile": cfg.ActiveProfile,
 		"provider_count": len(cfg.Providers),
 		"profile_count":  len(cfg.Profiles),
@@ -149,10 +193,24 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func (s *Server) effectiveAddr(cfg config.AppConfig) (string, int) {
+	host := cfg.Host
+	port := cfg.Port
+	if s.listenHost != "" {
+		host = s.listenHost
+	}
+	if s.listenPort > 0 {
+		port = s.listenPort
+	}
+	return host, port
+}
+
 func (s *Server) handleConfig(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:
-		writeJSON(w, http.StatusOK, s.cfgMgr.GetMasked())
+		cfg := s.cfgMgr.GetMasked()
+		cfg.Host, cfg.Port = s.effectiveAddr(cfg)
+		writeJSON(w, http.StatusOK, cfg)
 	case http.MethodPatch, http.MethodPut:
 		var patch struct {
 			Language      *string `json:"language"`
@@ -343,9 +401,15 @@ func (s *Server) handleProfiles(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleProfileBySlug(w http.ResponseWriter, r *http.Request) {
-	slug := strings.TrimPrefix(r.URL.Path, "/api/v1/profiles/")
+	rest := strings.TrimPrefix(r.URL.Path, "/api/v1/profiles/")
+	parts := strings.Split(rest, "/")
+	slug := parts[0]
 	if slug == "" {
 		writeErr(w, http.StatusBadRequest, "missing profile slug")
+		return
+	}
+	if len(parts) == 2 && parts[1] == "promote" && r.Method == http.MethodPost {
+		s.promoteProviderInProfile(w, r, slug)
 		return
 	}
 	switch r.Method {
@@ -373,10 +437,54 @@ func (s *Server) handleProfileBySlug(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+func (s *Server) promoteProviderInProfile(w http.ResponseWriter, r *http.Request, slug string) {
+	var body struct {
+		Protocol   config.Protocol `json:"protocol"`
+		ProviderID string          `json:"provider_id"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if body.ProviderID == "" {
+		writeErr(w, http.StatusBadRequest, "provider_id is required")
+		return
+	}
+	prof, ok := s.cfgMgr.FindProfileBySlug(slug)
+	if !ok {
+		writeErr(w, http.StatusNotFound, "profile not found")
+		return
+	}
+	moveFirst := func(ids []string, target string) []string {
+		out := []string{target}
+		for _, id := range ids {
+			if id != target {
+				out = append(out, id)
+			}
+		}
+		return out
+	}
+	if body.Protocol == config.ProtocolOpenAI {
+		prof.OpenAIRoute.ProviderIDs = moveFirst(prof.OpenAIRoute.ProviderIDs, body.ProviderID)
+	} else {
+		prof.AnthropicRoute.ProviderIDs = moveFirst(prof.AnthropicRoute.ProviderIDs, body.ProviderID)
+	}
+	saved, err := s.cfgMgr.UpsertProfile(prof)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	s.router.ClearCooldown(body.ProviderID)
+	writeJSON(w, http.StatusOK, saved)
+}
+
 func (s *Server) handleOverviewStats(w http.ResponseWriter, r *http.Request) {
-	hours, _ := strconv.Atoi(r.URL.Query().Get("hours"))
-	if hours <= 0 {
-		hours = 24
+	hoursParam := r.URL.Query().Get("hours")
+	hours := 24
+	if hoursParam != "" {
+		if h, err := strconv.Atoi(hoursParam); err == nil && h >= 0 {
+			hours = h // 0 means All Time
+		}
 	}
 	profile := r.URL.Query().Get("profile")
 	stats, err := s.store.GetOverviewStats(hours, profile)
@@ -522,6 +630,40 @@ func (s *Server) handleSyncRollback(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleSyncEnv(w http.ResponseWriter, r *http.Request) {
 	profile := r.URL.Query().Get("profile")
 	writeJSON(w, http.StatusOK, map[string]any{"env": s.syncer.EnvSnippet(profile)})
+}
+
+func (s *Server) handleSyncApplyDirect(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	var req struct {
+		Client     string `json:"client"`
+		ProviderID string `json:"provider_id"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	bi, err := s.syncer.ApplyDirectProvider(req.Client, req.ProviderID)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "backup": bi})
+}
+
+func (s *Server) handleLocalWatchSync(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	n, err := s.watcher.ScanNow()
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "ingested": n})
 }
 
 func withCORS(next http.Handler) http.Handler {

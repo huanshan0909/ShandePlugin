@@ -34,15 +34,33 @@ type BackupInfo struct {
 }
 
 type Manager struct {
-	dataDir   string
-	backupDir string
-	cfgMgr    *config.Manager
+	dataDir    string
+	backupDir  string
+	cfgMgr     *config.Manager
+	listenHost string
+	listenPort int
 }
 
 func NewManager(dataDir string, cfgMgr *config.Manager) *Manager {
 	bdir := filepath.Join(dataDir, "backups")
 	_ = os.MkdirAll(bdir, 0o700)
 	return &Manager{dataDir: dataDir, backupDir: bdir, cfgMgr: cfgMgr}
+}
+
+func (m *Manager) SetListenAddr(host string, port int) {
+	m.listenHost = host
+	m.listenPort = port
+}
+
+func (m *Manager) effectiveAddr(cfg config.AppConfig) (string, int) {
+	h, p := cfg.Host, cfg.Port
+	if m.listenHost != "" {
+		h = m.listenHost
+	}
+	if m.listenPort > 0 {
+		p = m.listenPort
+	}
+	return h, p
 }
 
 func claudeSettingsPath() string {
@@ -199,7 +217,8 @@ func (m *Manager) ApplyToClaude(profileSlug string) (BackupInfo, error) {
 	if env == nil {
 		env = map[string]any{}
 	}
-	baseURL := fmt.Sprintf("http://%s:%d/p/%s/anthropic", cfg.Host, cfg.Port, profileSlug)
+	host, port := m.effectiveAddr(cfg)
+	baseURL := fmt.Sprintf("http://%s:%d/p/%s/anthropic", host, port, profileSlug)
 	env["ANTHROPIC_BASE_URL"] = baseURL
 	env["ANTHROPIC_AUTH_TOKEN"] = "sk-shande-" + profileSlug
 	obj["env"] = env
@@ -217,7 +236,8 @@ func (m *Manager) ApplyToClaude(profileSlug string) (BackupInfo, error) {
 	return binfo, nil
 }
 
-// ApplyToCodex backs up ~/.codex/config.toml and configures a clean Shande Switch provider section.
+// ApplyToCodex backs up ~/.codex/config.toml and NON-DESTRUCTIVELY adds [model_providers.shande]
+// while preserving 100% of existing MCP servers, projects, plugins, and custom providers.
 func (m *Manager) ApplyToCodex(profileSlug string) (BackupInfo, error) {
 	cfg := m.cfgMgr.Get()
 	if profileSlug == "" {
@@ -229,24 +249,125 @@ func (m *Manager) ApplyToCodex(profileSlug string) (BackupInfo, error) {
 		return BackupInfo{}, err
 	}
 
-	baseURL := fmt.Sprintf("http://%s:%d/p/%s/openai/v1", cfg.Host, cfg.Port, profileSlug)
-	content := fmt.Sprintf(`# Managed by Shande Switch (backup saved before applying)
-model_provider = "shande"
+	host, port := m.effectiveAddr(cfg)
+	baseURL := fmt.Sprintf("http://%s:%d/p/%s/openai/v1", host, port, profileSlug)
+	vKey := "sk-shande-" + profileSlug
 
-[model_providers.shande]
-name = "Shande Switch (%s)"
-base_url = "%s"
-wire_api = "responses"
-env_key = "SHANDE_OPENAI_API_KEY"
-`, profileSlug, baseURL)
+	existing := ""
+	if raw, err := os.ReadFile(target); err == nil {
+		existing = string(raw)
+	}
+
+	updated := patchCodexToml(existing, "shande", fmt.Sprintf("Shande Switch (%s)", profileSlug), baseURL, vKey)
 
 	if err := os.MkdirAll(filepath.Dir(target), 0o700); err != nil {
 		return BackupInfo{}, err
 	}
-	if err := os.WriteFile(target, []byte(content), 0o600); err != nil {
+	if err := os.WriteFile(target, []byte(updated), 0o600); err != nil {
 		return BackupInfo{}, err
 	}
 	return binfo, nil
+}
+
+// ApplyDirectProvider writes a real upstream provider's URL & Key directly into Claude Code or Codex
+// (cc-switch direct mode — does NOT route through 127.0.0.1 proxy; local JSONL watcher still observes sessions!).
+func (m *Manager) ApplyDirectProvider(client, providerID string) (BackupInfo, error) {
+	prov, ok := m.cfgMgr.GetProvider(providerID)
+	if !ok {
+		return BackupInfo{}, errors.New("provider not found")
+	}
+	switch client {
+	case "claude-code":
+		target := claudeSettingsPath()
+		binfo, err := m.createBackup("claude-code", target)
+		if err != nil {
+			return BackupInfo{}, err
+		}
+		obj := map[string]any{}
+		if raw, err := os.ReadFile(target); err == nil {
+			_ = json.Unmarshal(raw, &obj)
+		}
+		env, _ := obj["env"].(map[string]any)
+		if env == nil {
+			env = map[string]any{}
+		}
+		env["ANTHROPIC_BASE_URL"] = prov.BaseURL
+		if prov.APIKey != "" {
+			env["ANTHROPIC_AUTH_TOKEN"] = prov.APIKey
+		}
+		obj["env"] = env
+		if err := os.MkdirAll(filepath.Dir(target), 0o700); err != nil {
+			return BackupInfo{}, err
+		}
+		out, _ := json.MarshalIndent(obj, "", "  ")
+		return binfo, os.WriteFile(target, out, 0o600)
+
+	case "codex":
+		target := codexConfigPath()
+		binfo, err := m.createBackup("codex", target)
+		if err != nil {
+			return BackupInfo{}, err
+		}
+		existing := ""
+		if raw, err := os.ReadFile(target); err == nil {
+			existing = string(raw)
+		}
+		updated := patchCodexToml(existing, "shande_direct", prov.Name, prov.BaseURL, prov.APIKey)
+		if err := os.MkdirAll(filepath.Dir(target), 0o700); err != nil {
+			return BackupInfo{}, err
+		}
+		return binfo, os.WriteFile(target, []byte(updated), 0o600)
+	default:
+		return BackupInfo{}, errors.New("unknown client: " + client)
+	}
+}
+
+var reTopModelProvider = regexp.MustCompile(`(?m)^(\s*model_provider\s*=\s*)"[^"]*"`)
+
+// patchCodexToml preserves all existing sections/settings in ~/.codex/config.toml and only updates
+// top-level model_provider plus upserts the single [model_providers.<sectionKey>] block.
+func patchCodexToml(existing, sectionKey, displayName, baseURL, token string) string {
+	// 1. Remove any previous [model_providers.<sectionKey>] section while keeping everything else intact
+	header := fmt.Sprintf("[model_providers.%s]", sectionKey)
+	lines := strings.Split(strings.ReplaceAll(existing, "\r\n", "\n"), "\n")
+	var kept []string
+	skipping := false
+	for _, ln := range lines {
+		trim := strings.TrimSpace(ln)
+		if strings.HasPrefix(trim, "[") {
+			if strings.EqualFold(trim, header) {
+				skipping = true
+				continue
+			}
+			skipping = false
+		}
+		if !skipping {
+			kept = append(kept, ln)
+		}
+	}
+	body := strings.TrimRight(strings.Join(kept, "\n"), "\n")
+
+	// 2. Switch top-level model_provider cleanly
+	if reTopModelProvider.MatchString(body) {
+		body = reTopModelProvider.ReplaceAllString(body, fmt.Sprintf(`${1}"%s"`, sectionKey))
+	} else if body != "" {
+		body = fmt.Sprintf("model_provider = \"%s\"\n%s", sectionKey, body)
+	} else {
+		body = fmt.Sprintf("model_provider = \"%s\"", sectionKey)
+	}
+
+	// 3. Append clean [model_providers.<sectionKey>] block compatible with Codex CLI & Codex VS Code Extension
+	block := fmt.Sprintf(`
+
+[model_providers.%s]
+name = "%s"
+base_url = "%s"
+wire_api = "responses"
+requires_openai_auth = false
+experimental_bearer_token = "%s"
+`, sectionKey, displayName, baseURL, token)
+
+	return body + block
 }
 
 func (m *Manager) createBackup(client, targetPath string) (BackupInfo, error) {
@@ -327,13 +448,14 @@ func (m *Manager) EnvSnippet(profileSlug string) map[string]string {
 	if profileSlug == "" {
 		profileSlug = "default"
 	}
+	host, port := m.effectiveAddr(cfg)
 	key := "sk-shande-" + profileSlug
 	return map[string]string{
-		"ANTHROPIC_BASE_URL":   fmt.Sprintf("http://%s:%d/p/%s/anthropic", cfg.Host, cfg.Port, profileSlug),
-		"ANTHROPIC_API_KEY":    key,
-		"ANTHROPIC_AUTH_TOKEN": key,
-		"OPENAI_BASE_URL":      fmt.Sprintf("http://%s:%d/p/%s/openai/v1", cfg.Host, cfg.Port, profileSlug),
-		"OPENAI_API_KEY":       key,
+		"ANTHROPIC_BASE_URL":    fmt.Sprintf("http://%s:%d/p/%s/anthropic", host, port, profileSlug),
+		"ANTHROPIC_API_KEY":     key,
+		"ANTHROPIC_AUTH_TOKEN":  key,
+		"OPENAI_BASE_URL":       fmt.Sprintf("http://%s:%d/p/%s/openai/v1", host, port, profileSlug),
+		"OPENAI_API_KEY":        key,
 		"SHANDE_OPENAI_API_KEY": key,
 	}
 }

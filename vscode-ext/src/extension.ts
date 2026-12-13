@@ -4,6 +4,16 @@ import { openDashboardPanel, SidebarViewProvider } from './webview';
 
 const WORKSPACE_PROFILE_KEY = 'shandeSwitch.workspaceProfile';
 
+function currentLang(): 'zh' | 'en' {
+  const cfg = vscode.workspace.getConfiguration('shandeSwitch').get<string>('language', 'auto');
+  if (cfg === 'zh' || cfg === 'en') return cfg;
+  return vscode.env.language.toLowerCase().startsWith('zh') ? 'zh' : 'en';
+}
+
+function tr(zh: string, en: string): string {
+  return currentLang() === 'zh' ? zh : en;
+}
+
 function fmtTokens(n: number): string {
   if (!n) return '0';
   if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
@@ -19,23 +29,7 @@ function fmtCost(usd: number): string {
 export async function activate(context: vscode.ExtensionContext): Promise<void> {
   const output = vscode.window.createOutputChannel('Shande Switch');
   const daemon = new DaemonManager(context.extensionPath, output);
-  const sidebar = new SidebarViewProvider(daemon);
   let dashboardPanel: vscode.WebviewPanel | undefined;
-
-  context.subscriptions.push(
-    output,
-    vscode.window.registerWebviewViewProvider('shandeSwitch.sidebarView', sidebar, {
-      webviewOptions: { retainContextWhenHidden: true },
-    })
-  );
-
-  // Status Bar Item
-  const statusBar = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 100);
-  statusBar.command = 'shandeSwitch.quickMenu';
-  statusBar.text = '$(zap) Shande: starting…';
-  statusBar.tooltip = 'Shande Switch — Click to switch profile or open Token DevTools';
-  statusBar.show();
-  context.subscriptions.push(statusBar);
 
   const getWorkspaceProfile = (): string =>
     context.workspaceState.get<string>(WORKSPACE_PROFILE_KEY, 'default');
@@ -46,13 +40,13 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     const col = context.environmentVariableCollection;
     col.clear();
     if (!inject) {
-      col.description = 'Shande Switch terminal injection disabled';
+      col.description = tr('Shande Switch 终端自动注入已关闭', 'Shande Switch terminal injection disabled');
       return;
     }
     const { baseUrl } = daemon.getEndpoint();
     const profile = getWorkspaceProfile();
     const vKey = `sk-shande-${profile}`;
-    col.description = `Shande Switch proxy active (profile: ${profile})`;
+    col.description = tr(`Shande Switch 本地代理已激活（Profile: ${profile}）`, `Shande Switch proxy active (profile: ${profile})`);
     col.replace('ANTHROPIC_BASE_URL', `${baseUrl}/p/${profile}/anthropic`);
     col.replace('ANTHROPIC_API_KEY', vKey);
     col.replace('ANTHROPIC_AUTH_TOKEN', vKey);
@@ -61,26 +55,57 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     col.replace('SHANDE_OPENAI_API_KEY', vKey);
   };
 
+  const statusBar = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 100);
+  statusBar.command = 'shandeSwitch.quickMenu';
+  statusBar.text = `$(arrow-swap) Shande: ${tr('启动中…', 'starting…')}`;
+  statusBar.tooltip = tr('Shande Switch — 点击切换 Profile 或打开 Token 透视', 'Shande Switch — Click to switch profile or open Token DevTools');
+  statusBar.show();
+  context.subscriptions.push(statusBar);
+
   const refreshStatusBar = async () => {
     const st = await daemon.fetchStatus();
     const profile = getWorkspaceProfile();
     if (!st) {
-      statusBar.text = '$(warning) Shande: Offline';
-      statusBar.tooltip = 'shande-core is not running. Click to start or configure.';
+      statusBar.text = `$(warning) Shande: ${tr('离线', 'Offline')}`;
+      statusBar.tooltip = tr('shande-core 未启动，点击启动或重连', 'shande-core is not running. Click to start or configure.');
       return;
     }
     const tok = fmtTokens(st.today?.total_tokens ?? 0);
     const cost = fmtCost(st.today?.total_cost_usd ?? 0);
     const cachePct = Math.round((st.today?.cache_hit_rate ?? 0) * 100);
-    statusBar.text = `$(zap) ${profile} | ${tok} (${cost}) | ${cachePct}%`;
-    statusBar.tooltip = `Shande Switch v${st.version}\nProfile: ${profile} (Global: ${st.active_profile})\nProviders: ${st.provider_count}\nToday: ${st.today?.total_requests ?? 0} reqs · ${tok} tokens · ${cost} · Cache ${cachePct}%`;
+    statusBar.text = `$(arrow-swap) ${profile} | ${tok} (${cost}) | ${cachePct}%`;
+    statusBar.tooltip = tr(
+      `Shande Switch v${st.version}\n当前项目 Profile: ${profile}（全局：${st.active_profile}）\n渠道数：${st.provider_count}\n今日：${st.today?.total_requests ?? 0} 次请求 · ${tok} tok · ${cost} · 缓存 ${cachePct}%`,
+      `Shande Switch v${st.version}\nProfile: ${profile} (Global: ${st.active_profile})\nProviders: ${st.provider_count}\nToday: ${st.today?.total_requests ?? 0} reqs · ${tok} tokens · ${cost} · Cache ${cachePct}%`
+    );
   };
 
-  // Commands
+  const sidebar = new SidebarViewProvider(daemon, async (slug) => {
+    await context.workspaceState.update(WORKSPACE_PROFILE_KEY, slug);
+    applyTerminalEnv();
+    await refreshStatusBar();
+  });
+
   context.subscriptions.push(
+    output,
+    vscode.window.registerWebviewViewProvider('shandeSwitch.sidebarView', sidebar, {
+      webviewOptions: { retainContextWhenHidden: true },
+    })
+  );
+
+  context.subscriptions.push(
+    vscode.commands.registerCommand('shandeSwitch.refreshView', async () => {
+      const ok = await daemon.ensureRunning();
+      if (ok) {
+        sidebar.render(getWorkspaceProfile());
+        dashboardPanel?.webview.postMessage({ type: 'shande:hostRefresh' });
+      }
+      await refreshStatusBar();
+    }),
+
     vscode.commands.registerCommand('shandeSwitch.openDashboard', async () => {
       await daemon.ensureRunning();
-      dashboardPanel = openDashboardPanel(daemon, dashboardPanel);
+      dashboardPanel = openDashboardPanel(daemon, getWorkspaceProfile(), dashboardPanel);
       dashboardPanel.onDidDispose(() => {
         dashboardPanel = undefined;
       });
@@ -89,14 +114,14 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     vscode.commands.registerCommand('shandeSwitch.openInBrowser', async () => {
       await daemon.ensureRunning();
       const { baseUrl } = daemon.getEndpoint();
-      vscode.env.openExternal(vscode.Uri.parse(baseUrl));
+      vscode.env.openExternal(vscode.Uri.parse(`${baseUrl}/?lang=${currentLang()}`));
     }),
 
     vscode.commands.registerCommand('shandeSwitch.switchProfile', async () => {
       await daemon.ensureRunning();
       const profiles = await daemon.fetchProfiles();
       if (profiles.length === 0) {
-        vscode.window.showWarningMessage('Shande Switch: Could not fetch profiles from shande-core.');
+        vscode.window.showWarningMessage(tr('无法从 shande-core 获取 Profile 列表。', 'Shande Switch: Could not fetch profiles from shande-core.'));
         return;
       }
       const cur = getWorkspaceProfile();
@@ -104,17 +129,21 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
         profiles.map((p) => ({
           label: `${p.slug === cur ? '$(check) ' : ''}${p.name}`,
           description: `/${p.slug}`,
-          detail: p.description || `Isolated proxy: /p/${p.slug}/anthropic & /openai/v1`,
+          detail: p.description || `/p/${p.slug}/anthropic & /openai/v1`,
           slug: p.slug,
         })),
-        { placeHolder: 'Select Shande Switch Profile for this Workspace' }
+        { placeHolder: tr('选择当前工作区的 Shande Switch Profile', 'Select Shande Switch Profile for this Workspace') }
       );
       if (!picked) return;
       await context.workspaceState.update(WORKSPACE_PROFILE_KEY, picked.slug);
       applyTerminalEnv();
+      sidebar.render(picked.slug);
       await refreshStatusBar();
       vscode.window.showInformationMessage(
-        `Shande Switch: Workspace profile switched to "${picked.slug}". New terminals will automatically route via /p/${picked.slug}.`
+        tr(
+          `Shande Switch：当前工作区 Profile 已切换为「${picked.slug}」，新开终端将自动路由至 /p/${picked.slug}。`,
+          `Shande Switch: Workspace profile switched to "${picked.slug}". New terminals will automatically route via /p/${picked.slug}.`
+        )
       );
     }),
 
@@ -124,7 +153,22 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       await cfg.update('injectTerminalEnv', next, vscode.ConfigurationTarget.Workspace);
       applyTerminalEnv();
       vscode.window.showInformationMessage(
-        `Shande Switch: Terminal env auto-injection is now ${next ? 'ENABLED' : 'DISABLED'}.`
+        tr(
+          `Shande Switch：终端环境变量自动注入已${next ? '开启' : '关闭'}。`,
+          `Shande Switch: Terminal env auto-injection is now ${next ? 'ENABLED' : 'DISABLED'}.`
+        )
+      );
+    }),
+
+    vscode.commands.registerCommand('shandeSwitch.toggleLanguage', async () => {
+      const next: 'zh' | 'en' = currentLang() === 'zh' ? 'en' : 'zh';
+      await vscode.workspace.getConfiguration('shandeSwitch').update('language', next, vscode.ConfigurationTarget.Global);
+      await daemon.updateLanguage(next);
+      sidebar.syncLang(next);
+      dashboardPanel?.webview.postMessage({ type: 'shande:hostLang', lang: next });
+      await refreshStatusBar();
+      vscode.window.showInformationMessage(
+        next === 'zh' ? 'Shande Switch：已切换为中文界面。' : 'Shande Switch: Switched UI language to English.'
       );
     }),
 
@@ -140,17 +184,21 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
         `OPENAI_API_KEY=${vKey}`,
       ].join('\n');
       await vscode.env.clipboard.writeText(snippet);
-      vscode.window.showInformationMessage(`Copied .env snippet for profile "${profile}" to clipboard.`);
+      vscode.window.showInformationMessage(
+        tr(`已复制 Profile「${profile}」的 .env 环境变量到剪贴板。`, `Copied .env snippet for profile "${profile}" to clipboard.`)
+      );
     }),
 
     vscode.commands.registerCommand('shandeSwitch.restartDaemon', async () => {
+      await daemon.requestShutdown();
+      await new Promise((r) => setTimeout(r, 350));
       const ok = await daemon.ensureRunning();
       if (ok) {
-        sidebar.render();
+        sidebar.render(getWorkspaceProfile());
         await refreshStatusBar();
-        vscode.window.showInformationMessage('Shande Switch Core is running and connected.');
+        vscode.window.showInformationMessage(tr('Shande Switch Core 已重启并连接成功。', 'Shande Switch Core restarted and connected.'));
       } else {
-        vscode.window.showErrorMessage('Shande Switch: Failed to locate or start shande-core binary.');
+        vscode.window.showErrorMessage(tr('无法找到或启动 shande-core 二进制文件。', 'Shande Switch: Failed to locate or start shande-core binary.'));
       }
     }),
 
@@ -158,19 +206,24 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       const cfg = vscode.workspace.getConfiguration('shandeSwitch');
       const injectOn = cfg.get<boolean>('injectTerminalEnv', true);
       const profile = getWorkspaceProfile();
+      const langSwitch = currentLang() === 'zh' ? '中文 → English' : 'English → 中文';
       const choice = await vscode.window.showQuickPick(
         [
-          { label: '$(dashboard) Open Token DevTools Panel', cmd: 'shandeSwitch.openDashboard' },
-          { label: '$(link-external) Open Full-Screen in Browser', cmd: 'shandeSwitch.openInBrowser' },
-          { label: `$(git-branch) Switch Workspace Profile (current: ${profile})`, cmd: 'shandeSwitch.switchProfile' },
+          { label: `$(dashboard) ${tr('打开 Token 透视面板', 'Open Token DevTools Panel')}`, cmd: 'shandeSwitch.openDashboard' },
+          { label: `$(link-external) ${tr('在浏览器全屏打开', 'Open Full-Screen in Browser')}`, cmd: 'shandeSwitch.openInBrowser' },
+          { label: `$(git-branch) ${tr(`切换工作区 Profile（当前：${profile}）`, `Switch Workspace Profile (current: ${profile})`)}`, cmd: 'shandeSwitch.switchProfile' },
           {
-            label: `$(terminal) Terminal Auto-Injection: ${injectOn ? 'ON' : 'OFF'} (click to toggle)`,
+            label: `$(terminal) ${tr(
+              `终端环境变量自动注入：${injectOn ? '已开启' : '已关闭'}（点击切换）`,
+              `Terminal Auto-Injection: ${injectOn ? 'ON' : 'OFF'} (click to toggle)`
+            )}`,
             cmd: 'shandeSwitch.toggleTerminalInject',
           },
-          { label: '$(copy) Copy .env Snippet for Custom Scripts', cmd: 'shandeSwitch.copyEnv' },
-          { label: '$(sync) Start / Reconnect shande-core', cmd: 'shandeSwitch.restartDaemon' },
+          { label: `$(globe) ${tr(`切换界面语言（${langSwitch}）`, `Switch Language (${langSwitch})`)}`, cmd: 'shandeSwitch.toggleLanguage' },
+          { label: `$(copy) ${tr('复制当前项目 .env 片段', 'Copy .env Snippet for Custom Scripts')}`, cmd: 'shandeSwitch.copyEnv' },
+          { label: `$(sync) ${tr('启动 / 重连 shande-core', 'Start / Reconnect shande-core')}`, cmd: 'shandeSwitch.restartDaemon' },
         ],
-        { placeHolder: 'Shande Switch — Multi-API Router & Token DevTools' }
+        { placeHolder: tr('Shande Switch — 多 API 路由与 Token 透视', 'Shande Switch — Multi-API Router & Token DevTools') }
       );
       if (choice) {
         await vscode.commands.executeCommand(choice.cmd);
@@ -178,7 +231,6 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     })
   );
 
-  // Sync theme changes to embedded webviews
   context.subscriptions.push(
     vscode.window.onDidChangeActiveColorTheme(() => {
       sidebar.syncTheme();
@@ -197,13 +249,12 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     })
   );
 
-  // Startup sequence
   applyTerminalEnv();
   const autoStart = vscode.workspace.getConfiguration('shandeSwitch').get<boolean>('autoStart', true);
   if (autoStart) {
     const ok = await daemon.ensureRunning();
     if (ok) {
-      sidebar.render();
+      sidebar.render(getWorkspaceProfile());
     }
   }
   await refreshStatusBar();

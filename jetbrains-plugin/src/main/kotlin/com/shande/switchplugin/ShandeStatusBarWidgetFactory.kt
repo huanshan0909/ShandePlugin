@@ -61,33 +61,41 @@ class ShandeStatusBarWidget(private val project: Project) : StatusBarWidget, Sta
     override fun getSelectedValue(): String {
         val slug = ShandeProjectSettings.getInstance(project).state.profileSlug
         val st = cachedStatus
-        if (!st.online) return "Shande: Offline"
+        if (!st.online) return I18n.tr("Shande: 离线", "Shande: Offline")
         val tok = DaemonService.fmtTokens(st.todayTokens)
         val cost = DaemonService.fmtCost(st.todayCostUsd)
         val cache = (st.cacheHitRate * 100).toInt()
-        return "⚡ $slug | $tok ($cost) | $cache%"
+        return "⇄ $slug | $tok ($cost) | $cache%"
     }
 
     override fun getTooltipText(): String {
         val slug = ShandeProjectSettings.getInstance(project).state.profileSlug
         val st = cachedStatus
         return if (!st.online) {
-            "Shande Switch: shande-core is offline. Click to start."
+            I18n.tr("Shande Switch：本地网关未启动，点击启动", "Shande Switch: shande-core is offline. Click to start.")
         } else {
-            "Shande Switch v${st.version} | Project Profile: $slug | Today: ${st.todayRequests} reqs, ${DaemonService.fmtTokens(st.todayTokens)} tok, ${DaemonService.fmtCost(st.todayCostUsd)}"
+            I18n.tr(
+                "Shande Switch v${st.version} | 当前项目 Profile: $slug | 今日 ${st.todayRequests} 次请求 · ${DaemonService.fmtTokens(st.todayTokens)} tok · ${DaemonService.fmtCost(st.todayCostUsd)}",
+                "Shande Switch v${st.version} | Project Profile: $slug | Today: ${st.todayRequests} reqs, ${DaemonService.fmtTokens(st.todayTokens)} tok, ${DaemonService.fmtCost(st.todayCostUsd)}"
+            )
         }
     }
 
     override fun getPopup(): ListPopup {
         val slug = ShandeProjectSettings.getInstance(project).state.profileSlug
         val injectOn = ShandeAppSettings.getInstance().state.injectTerminalEnv
+        val langLabel = if (I18n.isZh()) "中文 → English" else "English → 中文"
         val items = listOf(
-            "Open Shande Switch Tool Window",
-            "Open Full-Screen DevTools in Browser",
-            "Switch Project Profile (current: $slug)",
-            "Terminal Auto-Injection: ${if (injectOn) "ON" else "OFF"} (toggle)",
-            "Copy Project .env Snippet",
-            "Start / Reconnect shande-core"
+            I18n.tr("打开 Shande Switch 控制台面板", "Open Shande Switch Tool Window"),
+            I18n.tr("在浏览器全屏打开 Token 透视", "Open Full-Screen DevTools in Browser"),
+            I18n.tr("切换当前项目 Profile（当前：$slug）", "Switch Project Profile (current: $slug)"),
+            I18n.tr(
+                "内置终端环境变量自动注入：${if (injectOn) "已开启" else "已关闭"}（点击切换）",
+                "Terminal Auto-Injection: ${if (injectOn) "ON" else "OFF"} (toggle)"
+            ),
+            I18n.tr("复制当前项目 .env 环境变量", "Copy Project .env Snippet"),
+            I18n.tr("切换界面语言（$langLabel）", "Switch Language ($langLabel)"),
+            I18n.tr("启动 / 重连 shande-core 网关", "Start / Reconnect shande-core")
         )
         return JBPopupFactory.getInstance().createListPopup(object : BaseListPopupStep<String>("Shande Switch", items) {
             override fun onChosen(selectedValue: String?, finalChoice: Boolean): PopupStep<*>? {
@@ -96,7 +104,7 @@ class ShandeStatusBarWidget(private val project: Project) : StatusBarWidget, Sta
                     items[0] -> ToolWindowManager.getInstance(project).getToolWindow("Shande Switch")?.show()
                     items[1] -> ApplicationManager.getApplication().executeOnPooledThread {
                         daemon.ensureRunning()
-                        BrowserUtil.browse(daemon.baseUrl())
+                        BrowserUtil.browse("${daemon.baseUrl()}/?lang=${I18n.currentLang()}")
                     }
                     items[2] -> return doFinalStep {
                         SwitchProfileAction.showProfilePicker(project) { refreshNow() }
@@ -117,7 +125,17 @@ class ShandeStatusBarWidget(private val project: Project) : StatusBarWidget, Sta
                         """.trimIndent()
                         CopyPasteManager.getInstance().setContents(StringSelection(snippet))
                     }
-                    items[5] -> ApplicationManager.getApplication().executeOnPooledThread {
+                    items[5] -> {
+                        val s = ShandeAppSettings.getInstance().state
+                        val next = if (s.language == "zh") "en" else "zh"
+                        s.language = next
+                        ApplicationManager.getApplication().executeOnPooledThread {
+                            daemon.updateLanguage(next)
+                            ShandeProjectBus.getInstance(project).notifyRefresh()
+                            refreshNow()
+                        }
+                    }
+                    items[6] -> ApplicationManager.getApplication().executeOnPooledThread {
                         daemon.ensureRunning()
                         refreshNow()
                     }

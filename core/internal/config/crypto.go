@@ -95,7 +95,7 @@ func MaskAPIKey(key string) string {
 		return ""
 	}
 	if len(key) <= 8 {
-		return "****"
+		return "••••"
 	}
 	return key[:4] + "••••" + key[len(key)-4:]
 }

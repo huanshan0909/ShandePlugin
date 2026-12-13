@@ -15,7 +15,7 @@ class OpenBrowserAction : AnAction() {
         val daemon = DaemonService.getInstance()
         ApplicationManager.getApplication().executeOnPooledThread {
             daemon.ensureRunning()
-            BrowserUtil.browse(daemon.baseUrl())
+            BrowserUtil.browse("${daemon.baseUrl()}/?lang=${I18n.currentLang()}")
         }
     }
 }
@@ -36,17 +36,24 @@ class SwitchProfileAction : AnAction() {
                     if (profiles.isEmpty()) {
                         Messages.showWarningDialog(
                             project,
-                            "Could not fetch profiles from shande-core (${daemon.baseUrl()}).",
+                            I18n.tr(
+                                "无法从 shande-core 获取 Profile 列表（${daemon.baseUrl()}）。",
+                                "Could not fetch profiles from shande-core (${daemon.baseUrl()})."
+                            ),
                             "Shande Switch"
                         )
                         return@invokeLater
                     }
                     val popup = JBPopupFactory.getInstance().createListPopup(
-                        object : BaseListPopupStep<ProfileItem>("Select Shande Switch Profile", profiles) {
+                        object : BaseListPopupStep<ProfileItem>(
+                            I18n.tr("选择当前项目的 Shande Switch Profile", "Select Shande Switch Profile"),
+                            profiles
+                        ) {
                             override fun getTextFor(value: ProfileItem): String = "${value.name} (/${value.slug})"
                             override fun onChosen(selectedValue: ProfileItem?, finalChoice: Boolean): PopupStep<*>? {
                                 if (selectedValue != null) {
                                     ShandeProjectSettings.getInstance(project).state.profileSlug = selectedValue.slug
+                                    ShandeProjectBus.getInstance(project).notifyRefresh()
                                     onSelected(selectedValue.slug)
                                 }
                                 return FINAL_CHOICE

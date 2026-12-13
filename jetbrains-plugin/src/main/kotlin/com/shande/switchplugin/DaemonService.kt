@@ -39,22 +39,55 @@ class DaemonService {
 
     fun baseUrl(): String = ShandeAppSettings.getInstance().baseUrl
 
-    fun isHealthy(): Boolean {
+    fun checkHealth(): Pair<Boolean, String> {
         return try {
             val req = HttpRequest.newBuilder(URI.create("${baseUrl()}/healthz"))
                 .timeout(Duration.ofMillis(1200))
                 .GET()
                 .build()
-            val resp = httpClient.send(req, HttpResponse.BodyHandlers.discarding())
-            resp.statusCode() == 200
+            val resp = httpClient.send(req, HttpResponse.BodyHandlers.ofString())
+            if (resp.statusCode() == 200) {
+                val ver = runCatching {
+                    JsonParser.parseString(resp.body()).asJsonObject.get("version")?.asString ?: ""
+                }.getOrDefault("")
+                Pair(true, ver)
+            } else {
+                Pair(false, "")
+            }
         } catch (_: Exception) {
-            false
+            Pair(false, "")
+        }
+    }
+
+    fun isHealthy(): Boolean = checkHealth().first
+
+    fun requestShutdown() {
+        try {
+            val req = HttpRequest.newBuilder(URI.create("${baseUrl()}/api/v1/shutdown"))
+                .timeout(Duration.ofMillis(1500))
+                .POST(HttpRequest.BodyPublishers.noBody())
+                .build()
+            httpClient.send(req, HttpResponse.BodyHandlers.discarding())
+        } catch (_: Exception) {
+            // ignore
         }
     }
 
     fun ensureRunning(): Boolean {
-        if (isHealthy()) return true
+        val (healthy, ver) = checkHealth()
         val bin = resolveBinary()
+        if (healthy) {
+            if (bin != null && ver.isNotBlank() && ver != EXPECTED_CORE_VERSION) {
+                log.info("Shande Switch: upgrading shande-core v$ver -> v$EXPECTED_CORE_VERSION")
+                requestShutdown()
+                repeat(12) {
+                    Thread.sleep(150)
+                    if (!isHealthy()) return@repeat
+                }
+            } else {
+                return true
+            }
+        }
         if (bin == null) {
             log.warn("Shande Switch: shande-core binary not found")
             return false
@@ -157,7 +190,22 @@ class DaemonService {
         }
     }
 
+    fun updateLanguage(lang: String) {
+        try {
+            val req = HttpRequest.newBuilder(URI.create("${baseUrl()}/api/v1/config"))
+                .timeout(Duration.ofSeconds(2))
+                .header("Content-Type", "application/json")
+                .method("PATCH", HttpRequest.BodyPublishers.ofString("""{"language":"$lang"}"""))
+                .build()
+            httpClient.send(req, HttpResponse.BodyHandlers.discarding())
+        } catch (_: Exception) {
+            // ignore
+        }
+    }
+
     companion object {
+        const val EXPECTED_CORE_VERSION = "0.2.1"
+
         fun getInstance(): DaemonService =
             ApplicationManager.getApplication().getService(DaemonService::class.java)
 

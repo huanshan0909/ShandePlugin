@@ -263,7 +263,7 @@ func (m *Manager) UpsertProvider(p Provider) (Provider, error) {
 	for i := range m.cfg.Providers {
 		if m.cfg.Providers[i].ID == p.ID && p.ID != "" {
 			// Preserve existing APIKey when caller sends masked placeholder or empty string on edit
-			if p.APIKey == "" || strings.Contains(p.APIKey, "••••") {
+			if p.APIKey == "" || p.APIKey == "****" || strings.Contains(p.APIKey, "••••") {
 				p.APIKey = m.cfg.Providers[i].APIKey
 			}
 			p.CreatedAt = m.cfg.Providers[i].CreatedAt
@@ -328,16 +328,23 @@ func (m *Manager) DeleteProvider(id string) error {
 func (m *Manager) UpsertProfile(prof Profile) (Profile, error) {
 	m.mu.Lock()
 	now := time.Now().UTC()
+	origName := strings.TrimSpace(prof.Name)
 	prof.Slug = sanitizeSlug(prof.Slug)
 	if prof.Slug == "" {
-		prof.Slug = sanitizeSlug(prof.Name)
+		prof.Slug = sanitizeSlug(origName)
+	}
+	if prof.Slug == "" && origName != "" {
+		// Support non-ASCII profile names (e.g., Chinese "工作", "个人") with a clean ASCII URL slug
+		prof.Slug = "p-" + uuid.NewString()[:6]
 	}
 	if prof.Slug == "" {
 		m.mu.Unlock()
 		return Profile{}, errors.New("profile slug or name is required")
 	}
-	if prof.Name == "" {
+	if origName == "" {
 		prof.Name = prof.Slug
+	} else {
+		prof.Name = origName
 	}
 	if prof.AnthropicRoute.Strategy == "" {
 		prof.AnthropicRoute.Strategy = StrategyPriority

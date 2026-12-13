@@ -15,15 +15,27 @@ type WSEvent struct {
 	Timestamp time.Time `json:"timestamp"`
 }
 
+type wsClient struct {
+	conn    *websocket.Conn
+	writeMu sync.Mutex
+}
+
+func (c *wsClient) writeText(data []byte) error {
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
+	_ = c.conn.SetWriteDeadline(time.Now().Add(3 * time.Second))
+	return c.conn.WriteMessage(websocket.TextMessage, data)
+}
+
 type WSHub struct {
 	mu       sync.RWMutex
-	clients  map[*websocket.Conn]bool
+	clients  map[*wsClient]bool
 	upgrader websocket.Upgrader
 }
 
 func NewWSHub() *WSHub {
 	return &WSHub{
-		clients: make(map[*websocket.Conn]bool),
+		clients: make(map[*wsClient]bool),
 		upgrader: websocket.Upgrader{
 			CheckOrigin: func(r *http.Request) bool { return true },
 		},
@@ -35,14 +47,15 @@ func (h *WSHub) HandleWS(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		return
 	}
+	client := &wsClient{conn: conn}
 	h.mu.Lock()
-	h.clients[conn] = true
+	h.clients[client] = true
 	h.mu.Unlock()
 
 	go func() {
 		defer func() {
 			h.mu.Lock()
-			delete(h.clients, conn)
+			delete(h.clients, client)
 			h.mu.Unlock()
 			_ = conn.Close()
 		}()
@@ -64,19 +77,18 @@ func (h *WSHub) Broadcast(eventType string, payload any) {
 		return
 	}
 	h.mu.RLock()
-	conns := make([]*websocket.Conn, 0, len(h.clients))
+	conns := make([]*wsClient, 0, len(h.clients))
 	for c := range h.clients {
 		conns = append(conns, c)
 	}
 	h.mu.RUnlock()
 
 	for _, c := range conns {
-		_ = c.SetWriteDeadline(time.Now().Add(3 * time.Second))
-		if err := c.WriteMessage(websocket.TextMessage, data); err != nil {
+		if err := c.writeText(data); err != nil {
 			h.mu.Lock()
 			delete(h.clients, c)
 			h.mu.Unlock()
-			_ = c.Close()
+			_ = c.conn.Close()
 		}
 	}
 }

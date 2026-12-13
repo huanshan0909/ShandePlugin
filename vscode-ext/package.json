@@ -2,17 +2,17 @@
   "name": "shande-switch",
   "displayName": "Shande Switch — Multi-API Router & Token DevTools",
   "description": "All-in-one multi-API gateway, workspace-isolated router, failover manager, and DevTools-grade Token & Agent Session inspector for Claude Code, Codex, and custom API workflows.",
-  "version": "0.1.0",
+  "version": "0.2.1",
   "publisher": "huanshan0909",
   "license": "MIT",
   "icon": "media/icon.png",
   "repository": {
     "type": "git",
-    "url": "https://github.com/huanshan0909/-ShandePlugin.git"
+    "url": "https://github.com/huanshan0909/ShandePlugin.git"
   },
-  "homepage": "https://github.com/huanshan0909/-ShandePlugin#readme",
+  "homepage": "https://github.com/huanshan0909/ShandePlugin#readme",
   "bugs": {
-    "url": "https://github.com/huanshan0909/-ShandePlugin/issues"
+    "url": "https://github.com/huanshan0909/ShandePlugin/issues"
   },
   "galleryBanner": {
     "color": "#0b0f17",
@@ -69,12 +69,19 @@
         "title": "Shande Switch: Open Dashboard Panel"
       },
       {
+        "command": "shandeSwitch.refreshView",
+        "title": "Shande Switch: Refresh",
+        "icon": "$(refresh)"
+      },
+      {
         "command": "shandeSwitch.openInBrowser",
-        "title": "Shande Switch: Open Full-Screen DevTools in Browser"
+        "title": "Shande Switch: Open Full-Screen DevTools in Browser",
+        "icon": "$(link-external)"
       },
       {
         "command": "shandeSwitch.switchProfile",
-        "title": "Shande Switch: Switch Workspace Profile"
+        "title": "Shande Switch: Switch Workspace Profile",
+        "icon": "$(git-branch)"
       },
       {
         "command": "shandeSwitch.toggleTerminalInject",
@@ -85,8 +92,49 @@
         "title": "Shande Switch: Copy Workspace .env Snippet"
       },
       {
+        "command": "shandeSwitch.toggleLanguage",
+        "title": "Shande Switch: Switch Language (中文 / EN)",
+        "icon": "$(globe)"
+      },
+      {
         "command": "shandeSwitch.restartDaemon",
         "title": "Shande Switch: Start / Reconnect Core Daemon"
+      }
+    ],
+    "menus": {
+      "view/title": [
+        {
+          "command": "shandeSwitch.refreshView",
+          "when": "view == shandeSwitch.sidebarView",
+          "group": "navigation@1"
+        },
+        {
+          "command": "shandeSwitch.switchProfile",
+          "when": "view == shandeSwitch.sidebarView",
+          "group": "navigation@2"
+        },
+        {
+          "command": "shandeSwitch.toggleLanguage",
+          "when": "view == shandeSwitch.sidebarView",
+          "group": "navigation@3"
+        },
+        {
+          "command": "shandeSwitch.openInBrowser",
+          "when": "view == shandeSwitch.sidebarView",
+          "group": "navigation@4"
+        }
+      ]
+    },
+    "keybindings": [
+      {
+        "command": "shandeSwitch.openInBrowser",
+        "key": "ctrl+alt+b",
+        "mac": "cmd+alt+b"
+      },
+      {
+        "command": "shandeSwitch.quickMenu",
+        "key": "ctrl+alt+shift+s",
+        "mac": "cmd+alt+shift+s"
       }
     ],
     "configuration": {
@@ -111,6 +159,12 @@
           "type": "boolean",
           "default": true,
           "description": "Inject ANTHROPIC_BASE_URL / OPENAI_BASE_URL and virtual profile keys into VS Code integrated terminals."
+        },
+        "shandeSwitch.language": {
+          "type": "string",
+          "enum": ["auto", "zh", "en"],
+          "default": "auto",
+          "description": "UI language for Shande Switch (auto follows VS Code locale)."
         },
         "shandeSwitch.coreBinaryPath": {
           "type": "string",

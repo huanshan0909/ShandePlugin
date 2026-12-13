@@ -5,10 +5,10 @@ import {
   Eye,
   EyeOff,
   GitFork,
-  Globe,
   Layers,
   LayoutDashboard,
   Moon,
+  RefreshCw,
   Server,
   Settings,
   Sun,
@@ -22,46 +22,110 @@ import { RoutesPage } from './pages/RoutesPage';
 import { SessionsPage } from './pages/SessionsPage';
 import { InspectorPage } from './pages/InspectorPage';
 import { SettingsPage } from './pages/SettingsPage';
+import { SidebarMode } from './pages/SidebarMode';
 
 type TabKey = 'overview' | 'providers' | 'routes' | 'sessions' | 'inspector' | 'settings';
+
+const BrandMark: React.FC<{ size?: number }> = ({ size = 22 }) => (
+  <svg width={size} height={size} viewBox="0 0 40 40" fill="none" className="shrink-0">
+    <defs>
+      <linearGradient id="ss-bg" x1="0" y1="0" x2="40" y2="40" gradientUnits="userSpaceOnUse">
+        <stop offset="0%" stopColor="#0F172A" />
+        <stop offset="100%" stopColor="#1E1B4B" />
+      </linearGradient>
+      <linearGradient id="ss-a" x1="8" y1="14" x2="32" y2="14" gradientUnits="userSpaceOnUse">
+        <stop offset="0%" stopColor="#38BDF8" />
+        <stop offset="100%" stopColor="#A78BFA" />
+      </linearGradient>
+      <linearGradient id="ss-b" x1="32" y1="26" x2="8" y2="26" gradientUnits="userSpaceOnUse">
+        <stop offset="0%" stopColor="#34D399" />
+        <stop offset="100%" stopColor="#38BDF8" />
+      </linearGradient>
+    </defs>
+    <rect x="1" y="1" width="38" height="38" rx="9" fill="url(#ss-bg)" stroke="#334155" strokeWidth="1.5" />
+    <path d="M9 14.5H27.5M27.5 14.5L22.5 9.5M27.5 14.5L22.5 19.5" stroke="url(#ss-a)" strokeWidth="2.8" strokeLinecap="round" strokeLinejoin="round" />
+    <path d="M31 25.5H12.5M12.5 25.5L17.5 20.5M12.5 25.5L17.5 30.5" stroke="url(#ss-b)" strokeWidth="2.8" strokeLinecap="round" strokeLinejoin="round" />
+    <circle cx="31" cy="14.5" r="2.2" fill="#A78BFA" />
+    <circle cx="9" cy="25.5" r="2.2" fill="#34D399" />
+  </svg>
+);
 
 export const App: React.FC = () => {
   const params = new URLSearchParams(window.location.search);
   const isEmbed = params.get('embed') === '1';
-  const initialTheme = params.get('theme') === 'light' ? 'light' : 'dark';
+  const isSidebarMode = params.get('mode') === 'sidebar';
+  const savedTheme = typeof window !== 'undefined' ? window.localStorage.getItem('shande_theme') : null;
+  const paramTheme = params.get('theme');
+  const initialTheme = savedTheme === 'dark' || savedTheme === 'light'
+    ? savedTheme
+    : paramTheme === 'dark'
+      ? 'dark'
+      : 'light';
+  const urlLang = params.get('lang') as Lang | null;
+  const initialProfile = params.get('profile') || undefined;
+  const initialReq = params.get('req') || undefined;
 
-  const [tab, setTab] = useState<TabKey>((params.get('tab') as TabKey) || 'overview');
-  const [inspectReqId, setInspectReqId] = useState<string | undefined>(undefined);
+  const [tab, setTab] = useState<TabKey>((params.get('tab') as TabKey) || (initialReq ? 'inspector' : 'overview'));
+  const [inspectReqId, setInspectReqId] = useState<string | undefined>(initialReq);
   const [config, setConfig] = useState<AppConfig | null>(null);
-  const [lang, setLang] = useState<Lang>('zh');
+  const [lang, setLang] = useState<Lang>(urlLang === 'en' ? 'en' : 'zh');
   const [dark, setDark] = useState(initialTheme === 'dark');
   const [privacyMask, setPrivacyMask] = useState(false);
   const [refreshTick, setRefreshTick] = useState(0);
+  const [refreshing, setRefreshing] = useState(false);
   const [liveToast, setLiveToast] = useState('');
 
   useEffect(() => {
     document.documentElement.classList.toggle('dark', dark);
   }, [dark]);
 
-  // Listen for IDE theme sync messages (VS Code Webview / PyCharm JCEF)
+  const toggleTheme = () => {
+    setDark((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem('shande_theme', next ? 'dark' : 'light');
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  };
+
+  const loadConfig = async () => {
+    const c = await api.getConfig();
+    setConfig(c);
+    if (!urlLang) {
+      setLang((c.language as Lang) || 'zh');
+    }
+    setPrivacyMask(Boolean(c.privacy_mask));
+  };
+
+  const triggerManualRefresh = async () => {
+    setRefreshing(true);
+    try {
+      await api.syncLocalWatch().catch(() => {});
+      await loadConfig();
+      setRefreshTick((n) => n + 1);
+    } finally {
+      setTimeout(() => setRefreshing(false), 350);
+    }
+  };
+
   useEffect(() => {
     const onMsg = (ev: MessageEvent) => {
       if (ev.data?.type === 'shande:theme') {
         setDark(ev.data.theme !== 'light');
+      } else if (ev.data?.type === 'shande:lang' && (ev.data.lang === 'zh' || ev.data.lang === 'en')) {
+        setLang(ev.data.lang);
       } else if (ev.data?.type === 'shande:navigate' && ev.data.tab) {
         setTab(ev.data.tab);
+      } else if (ev.data?.type === 'shande:refresh') {
+        triggerManualRefresh();
       }
     };
     window.addEventListener('message', onMsg);
     return () => window.removeEventListener('message', onMsg);
   }, []);
-
-  const loadConfig = async () => {
-    const c = await api.getConfig();
-    setConfig(c);
-    setLang((c.language as Lang) || 'zh');
-    setPrivacyMask(Boolean(c.privacy_mask));
-  };
 
   useEffect(() => {
     loadConfig().catch(() => {});
@@ -70,17 +134,17 @@ export const App: React.FC = () => {
         setRefreshTick((n) => n + 1);
       } else if (ev.type === 'config_updated') {
         loadConfig().catch(() => {});
+        setRefreshTick((n) => n + 1);
       } else if (ev.type === 'failover') {
         const p = ev.payload as { from?: string; status?: number };
-        setLiveToast(`Failover: ${p.from} (HTTP ${p.status})`);
+        setLiveToast(`Failover: ${p.from} (${p.status})`);
         setTimeout(() => setLiveToast(''), 4000);
       }
     });
     return unsub;
   }, []);
 
-  const toggleLang = async () => {
-    const next: Lang = lang === 'zh' ? 'en' : 'zh';
+  const switchLang = async (next: Lang) => {
     setLang(next);
     await api.updateConfig({ language: next }).catch(() => {});
   };
@@ -91,27 +155,27 @@ export const App: React.FC = () => {
     await api.updateConfig({ privacy_mask: next }).catch(() => {});
   };
 
-  const openInBrowser = () => {
-    const url = api.getBaseUrl();
-    // Notify VS Code host if running inside Webview; fallback to window.open
-    try {
-      const w = window as unknown as { acquireVsCodeApi?: () => { postMessage: (m: unknown) => void } };
-      if (w.acquireVsCodeApi) {
-        window.parent.postMessage({ type: 'shande:openExternal', url }, '*');
-      }
-    } catch {
-      // ignore
+  // Works reliably across:
+  // 1. VS Code Webview iframe -> posts to parent wrapper -> vscode.env.openExternal
+  // 2. PyCharm JCEF top-level -> window.open intercepted by CefLifeSpanHandler.onBeforePopup -> BrowserUtil.browse
+  // 3. Standalone browser -> opens new tab
+  const openExternal = (pathWithQuery?: string) => {
+    const suffix = pathWithQuery || `/?lang=${lang}`;
+    const url = `${api.getBaseUrl()}${suffix.startsWith('/') ? suffix : '/' + suffix}`;
+    if (window.parent && window.parent !== window) {
+      window.parent.postMessage({ type: 'shande:openExternal', url }, '*');
+      return;
     }
     window.open(url, '_blank', 'noopener');
   };
 
-  const navItems: Array<{ key: TabKey; label: string; icon: React.ReactNode }> = [
-    { key: 'overview', label: t(lang, 'navOverview'), icon: <LayoutDashboard className="w-4 h-4" /> },
-    { key: 'providers', label: t(lang, 'navProviders'), icon: <Server className="w-4 h-4" /> },
-    { key: 'routes', label: t(lang, 'navRoutes'), icon: <GitFork className="w-4 h-4" /> },
-    { key: 'sessions', label: t(lang, 'navSessions'), icon: <Layers className="w-4 h-4" /> },
-    { key: 'inspector', label: t(lang, 'navInspector'), icon: <Activity className="w-4 h-4" /> },
-    { key: 'settings', label: t(lang, 'navSettings'), icon: <Settings className="w-4 h-4" /> },
+  const navItems: Array<{ key: TabKey; label: string; shortLabel: string; icon: React.ReactNode }> = [
+    { key: 'overview', label: t(lang, 'navOverview'), shortLabel: lang === 'zh' ? '总览' : 'Home', icon: <LayoutDashboard className="w-3.5 h-3.5 shrink-0" /> },
+    { key: 'providers', label: t(lang, 'navProviders'), shortLabel: lang === 'zh' ? '渠道' : 'APIs', icon: <Server className="w-3.5 h-3.5 shrink-0" /> },
+    { key: 'routes', label: t(lang, 'navRoutes'), shortLabel: lang === 'zh' ? '路由' : 'Route', icon: <GitFork className="w-3.5 h-3.5 shrink-0" /> },
+    { key: 'sessions', label: t(lang, 'navSessions'), shortLabel: lang === 'zh' ? '会话' : 'Sess', icon: <Layers className="w-3.5 h-3.5 shrink-0" /> },
+    { key: 'inspector', label: t(lang, 'navInspector'), shortLabel: lang === 'zh' ? '透视' : 'Token', icon: <Activity className="w-3.5 h-3.5 shrink-0" /> },
+    { key: 'settings', label: t(lang, 'navSettings'), shortLabel: lang === 'zh' ? '设置' : 'Sync', icon: <Settings className="w-3.5 h-3.5 shrink-0" /> },
   ];
 
   const handleInspectRequest = (reqId: string) => {
@@ -119,100 +183,182 @@ export const App: React.FC = () => {
     setTab('inspector');
   };
 
-  return (
-    <div className="min-h-screen flex flex-col bg-slate-50 dark:bg-[#0b0f17] text-slate-900 dark:text-slate-100">
-      {/* Top Bar */}
-      <header className="sticky top-0 z-30 h-12 border-b border-slate-200 dark:border-slate-800/80 bg-white/90 dark:bg-[#0e131e]/90 backdrop-blur px-3.5 flex items-center justify-between gap-2">
-        <div className="flex items-center gap-2.5 min-w-0">
-          <div className="w-7 h-7 rounded-lg bg-gradient-to-br from-indigo-500 to-emerald-500 flex items-center justify-center text-white font-bold text-xs shadow-sm shrink-0">
-            S
-          </div>
-          <div className="min-w-0">
-            <div className="flex items-center gap-2">
-              <span className="font-bold text-sm tracking-tight truncate">{t(lang, 'appTitle')}</span>
-              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-500 text-[10px] font-medium">
-                <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
-                {t(lang, 'liveConnected')}
-              </span>
-              {config && (
-                <span className="hidden sm:inline font-mono text-[10px] text-slate-500">
-                  :{config.port} · /{config.active_profile}
-                </span>
-              )}
+  // Dedicated IDE Sidebar Mode (VS Code Activity Bar & PyCharm Side ToolWindow)
+  if (isSidebarMode) {
+    return (
+      <div className="min-h-screen flex flex-col overflow-x-hidden bg-slate-50 dark:bg-[#1e1f22] text-slate-900 dark:text-[#dfe1e5]">
+        <header className="sticky top-0 z-30 h-9 border-b border-slate-200 dark:border-[#393b40] bg-white dark:bg-[#2b2d30] px-2 flex items-center justify-between gap-1">
+          <div className="flex items-center gap-1.5 min-w-0">
+            <div className="relative shrink-0">
+              <BrandMark size={18} />
+              <span className="absolute -bottom-0.5 -right-0.5 w-2 h-2 rounded-full bg-emerald-500 ring-2 ring-white dark:ring-[#2b2d30]" />
             </div>
+            <span className="font-semibold text-[11px] tracking-tight truncate">Shande Switch</span>
           </div>
+          <div className="flex items-center gap-1 shrink-0">
+            <button
+              onClick={() => switchLang(lang === 'zh' ? 'en' : 'zh')}
+              className="px-1.5 py-0.5 rounded border border-slate-200 dark:border-[#4e5157] text-[10px] font-semibold text-blue-600 dark:text-blue-400 whitespace-nowrap"
+            >
+              {lang === 'zh' ? '中/EN' : 'EN/中'}
+            </button>
+            <button
+              aria-label={dark ? 'Switch to Light Mode' : 'Switch to Dark Mode'}
+              title={dark ? 'Light' : 'Dark'}
+              onClick={toggleTheme}
+              className="p-1 rounded border border-slate-200 dark:border-[#4e5157] text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white"
+            >
+              {dark ? <Sun className="w-3 h-3" /> : <Moon className="w-3 h-3" />}
+            </button>
+            <button
+              onClick={() => openExternal(`/?tab=overview&lang=${lang}`)}
+              title={t(lang, 'openBrowser')}
+              className="p-1 rounded bg-blue-600 hover:bg-blue-700 text-white"
+            >
+              <ExternalLink className="w-3 h-3" />
+            </button>
+          </div>
+        </header>
+        <main className="flex-1 p-2 overflow-y-auto overflow-x-hidden">
+          {!config ? (
+            <div className="py-16 flex flex-col items-center justify-center gap-2 text-xs text-slate-500 text-center">
+              <div className="w-5 h-5 rounded-full border-2 border-indigo-500/30 border-t-indigo-500 animate-spin" />
+              <span>{t(lang, 'connecting')}</span>
+            </div>
+          ) : (
+            <SidebarMode
+              lang={lang}
+              config={config}
+              initialProfile={initialProfile}
+              refreshTick={refreshTick}
+              refreshing={refreshing}
+              onRefresh={triggerManualRefresh}
+              onConfigChanged={loadConfig}
+              onOpenExternal={openExternal}
+            />
+          )}
+        </main>
+      </div>
+    );
+  }
+
+  // Full Web DevTools Dashboard Mode (Browser or VS Code Main Editor Tab)
+  return (
+    <div className="min-h-screen flex flex-col overflow-x-hidden bg-slate-50 dark:bg-[#1e1f22] text-slate-900 dark:text-[#dfe1e5]">
+      <header className="sticky top-0 z-30 h-11 border-b border-slate-200 dark:border-[#393b40] bg-white dark:bg-[#2b2d30] px-3 flex items-center justify-between gap-2">
+        <div className="flex items-center gap-2 min-w-0">
+          <div className="relative shrink-0">
+            <BrandMark size={22} />
+            <span className="absolute -bottom-0.5 -right-0.5 w-2 h-2 rounded-full bg-emerald-500 ring-2 ring-white dark:ring-[#0d121d]" />
+          </div>
+          <span className="font-semibold text-[13px] tracking-tight truncate">{t(lang, 'appTitle')}</span>
+          <span className="hidden sm:inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-emerald-500/12 border border-emerald-500/20 text-emerald-500 text-[10px] font-medium whitespace-nowrap shrink-0">
+            {t(lang, 'liveConnected')}
+          </span>
+          {config && (
+            <span className="hidden lg:inline font-mono text-[10px] text-slate-500 whitespace-nowrap">
+              127.0.0.1:{config.port} · /{config.active_profile}
+            </span>
+          )}
         </div>
 
-        <div className="flex items-center gap-1.5">
+        <div className="flex items-center gap-1.5 shrink-0">
           {liveToast && (
-            <span className="px-2 py-1 rounded bg-amber-500/15 text-amber-400 text-[11px] font-mono">
+            <span className="hidden md:inline px-2 py-0.5 rounded bg-amber-500/15 border border-amber-500/30 text-amber-400 text-[10px] font-mono whitespace-nowrap">
               {liveToast}
             </span>
           )}
+
+          <button
+            onClick={triggerManualRefresh}
+            title={t(lang, 'refresh')}
+            className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-800 text-slate-500 hover:text-indigo-400 transition shrink-0"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin text-indigo-400' : ''}`} />
+          </button>
+
+          <div className="inline-flex items-center rounded-lg border border-slate-200 dark:border-[#4e5157] bg-slate-100 dark:bg-[#1e1f22] p-0.5 text-[11px]">
+            <button
+              onClick={() => switchLang('zh')}
+              className={`px-2 py-0.5 rounded-md transition whitespace-nowrap ${
+                lang === 'zh' ? 'bg-blue-600 text-white font-medium shadow-sm' : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
+              }`}
+            >
+              中文
+            </button>
+            <button
+              onClick={() => switchLang('en')}
+              className={`px-2 py-0.5 rounded-md transition whitespace-nowrap ${
+                lang === 'en' ? 'bg-blue-600 text-white font-medium shadow-sm' : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
+              }`}
+            >
+              EN
+            </button>
+          </div>
+
           <button
             onClick={togglePrivacy}
             title={t(lang, 'privacyMask')}
-            className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg border text-xs transition ${
+            className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg border text-[11px] whitespace-nowrap transition ${
               privacyMask
-                ? 'border-amber-500/40 bg-amber-500/10 text-amber-400'
-                : 'border-slate-200 dark:border-slate-800 text-slate-500 hover:text-slate-200'
+                ? 'border-amber-500/40 bg-amber-500/10 text-amber-600 dark:text-amber-400'
+                : 'border-slate-200 dark:border-[#4e5157] text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
             }`}
           >
             {privacyMask ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
-            <span className="hidden md:inline">{t(lang, 'privacyMask')}</span>
+            <span className="hidden xl:inline">{t(lang, 'privacyMask')}</span>
           </button>
+
           <button
-            onClick={toggleLang}
-            className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-slate-200 dark:border-slate-800 text-xs text-slate-500 hover:text-slate-200"
-          >
-            <Globe className="w-3.5 h-3.5" />
-            <span>{lang.toUpperCase()}</span>
-          </button>
-          <button
-            onClick={() => setDark(!dark)}
-            className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-800 text-slate-500 hover:text-slate-200"
+            aria-label={dark ? 'Switch to Light Mode' : 'Switch to Dark Mode'}
+            title={dark ? 'Light' : 'Dark'}
+            onClick={toggleTheme}
+            className="p-1.5 rounded-lg border border-slate-200 dark:border-[#4e5157] text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white transition"
           >
             {dark ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
           </button>
+
           {isEmbed && (
             <button
-              onClick={openInBrowser}
-              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-medium"
+              onClick={() => openExternal(`/?tab=${tab}&lang=${lang}`)}
+              title={t(lang, 'openBrowser')}
+              className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-[11px] font-medium whitespace-nowrap transition"
             >
-              <ExternalLink className="w-3.5 h-3.5" />
+              <ExternalLink className="w-3 h-3" />
               <span className="hidden sm:inline">{t(lang, 'openBrowser')}</span>
             </button>
           )}
         </div>
       </header>
 
-      {/* Body Shell */}
-      <div className="flex-1 flex flex-col md:flex-row min-h-0">
-        {/* Sidebar / Compact Top Nav */}
-        <nav className={`${isEmbed ? 'md:w-44' : 'md:w-52'} shrink-0 border-b md:border-b-0 md:border-r border-slate-200 dark:border-slate-800/80 bg-white dark:bg-[#0e131e] p-2 flex md:flex-col gap-1 overflow-x-auto`}>
+      <div className="flex-1 flex flex-col lg:flex-row min-h-0">
+        <nav className="lg:w-52 shrink-0 border-b lg:border-b-0 lg:border-r border-slate-200 dark:border-[#393b40] bg-white dark:bg-[#2b2d30] p-2 grid grid-cols-3 sm:flex lg:flex-col gap-1">
           {navItems.map((item) => {
             const active = tab === item.key;
             return (
               <button
                 key={item.key}
                 onClick={() => setTab(item.key)}
-                className={`flex items-center gap-2.5 px-3 py-2 rounded-lg text-xs font-medium whitespace-nowrap transition ${
+                className={`flex items-center justify-center sm:justify-start gap-2 px-2.5 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap transition ${
                   active
-                    ? 'bg-indigo-600/15 text-indigo-500 dark:text-indigo-400'
-                    : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/50'
+                    ? 'bg-blue-50 dark:bg-blue-500/15 text-blue-600 dark:text-blue-300 border border-blue-200 dark:border-blue-500/30 font-semibold'
+                    : 'text-slate-600 dark:text-slate-300 border border-transparent hover:bg-slate-100 dark:hover:bg-[#393b40] hover:text-slate-900 dark:hover:text-white'
                 }`}
               >
                 {item.icon}
-                <span>{item.label}</span>
+                <span className="sm:hidden">{item.shortLabel}</span>
+                <span className="hidden sm:inline">{item.label}</span>
               </button>
             );
           })}
         </nav>
 
-        {/* Main Content */}
-        <main className="flex-1 p-4 md:p-5 overflow-y-auto">
+        <main className="flex-1 overflow-y-auto overflow-x-hidden p-3 sm:p-5 md:p-6 max-w-[1440px] w-full mx-auto">
           {!config ? (
-            <div className="py-20 text-center text-xs text-slate-500">Connecting to shande-core…</div>
+            <div className="py-24 flex flex-col items-center justify-center gap-3 text-xs text-slate-500">
+              <div className="w-6 h-6 rounded-full border-2 border-indigo-500/30 border-t-indigo-500 animate-spin" />
+              <span>{t(lang, 'connecting')}</span>
+            </div>
           ) : tab === 'overview' ? (
             <OverviewPage
               lang={lang}
@@ -223,7 +369,7 @@ export const App: React.FC = () => {
               refreshTick={refreshTick}
             />
           ) : tab === 'providers' ? (
-            <ProvidersPage lang={lang} privacyMask={privacyMask} onConfigChanged={loadConfig} />
+            <ProvidersPage lang={lang} privacyMask={privacyMask} refreshTick={refreshTick} onConfigChanged={loadConfig} />
           ) : tab === 'routes' ? (
             <RoutesPage lang={lang} config={config} onConfigChanged={loadConfig} />
           ) : tab === 'sessions' ? (
@@ -237,7 +383,14 @@ export const App: React.FC = () => {
               refreshTick={refreshTick}
             />
           ) : (
-            <SettingsPage lang={lang} config={config} privacyMask={privacyMask} onConfigChanged={loadConfig} />
+            <SettingsPage
+              lang={lang}
+              config={config}
+              privacyMask={privacyMask}
+              refreshTick={refreshTick}
+              onConfigChanged={loadConfig}
+              onDataChanged={() => setRefreshTick((n) => n + 1)}
+            />
           )}
         </main>
       </div>

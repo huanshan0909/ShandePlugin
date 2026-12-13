@@ -62,6 +62,11 @@ export const api = {
   listProfiles: () => req<{ profiles: Profile[]; active_profile: string }>('/api/v1/profiles'),
   saveProfile: (prof: Partial<Profile>) =>
     req<Profile>('/api/v1/profiles', { method: 'POST', body: JSON.stringify(prof) }),
+  promoteProvider: (slug: string, protocol: 'anthropic' | 'openai', provider_id: string) =>
+    req<Profile>(`/api/v1/profiles/${encodeURIComponent(slug)}/promote`, {
+      method: 'POST',
+      body: JSON.stringify({ protocol, provider_id }),
+    }),
   deleteProfile: (slug: string) =>
     req<{ deleted: string }>(`/api/v1/profiles/${encodeURIComponent(slug)}`, { method: 'DELETE' }),
 
@@ -94,6 +99,12 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ client, profile }),
     }),
+  applyDirectSync: (client: 'claude-code' | 'codex', provider_id: string) =>
+    req<{ ok: boolean; backup: BackupInfo }>('/api/v1/sync/apply-direct', {
+      method: 'POST',
+      body: JSON.stringify({ client, provider_id }),
+    }),
+  syncLocalWatch: () => req<{ ok: boolean; ingested: number }>('/api/v1/localwatch/sync', { method: 'POST' }),
   listBackups: () => req<{ backups: BackupInfo[] }>('/api/v1/sync/backups'),
   rollbackBackup: (backup_id: string) =>
     req<{ ok: boolean }>('/api/v1/sync/rollback', { method: 'POST', body: JSON.stringify({ backup_id }) }),

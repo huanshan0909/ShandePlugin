@@ -27,6 +27,8 @@ export interface ProfileSummary {
   description?: string;
 }
 
+export const EXPECTED_CORE_VERSION = '0.2.1';
+
 export class DaemonManager {
   private readonly extPath: string;
   private readonly output: vscode.OutputChannel;
@@ -43,21 +45,53 @@ export class DaemonManager {
     return { host, port, baseUrl: `http://${host}:${port}` };
   }
 
-  async isHealthy(): Promise<boolean> {
+  async checkHealth(): Promise<{ ok: boolean; version?: string }> {
     const { baseUrl } = this.getEndpoint();
     try {
       const res = await this.httpGet(`${baseUrl}/healthz`, 1200);
-      return res.status === 200;
+      if (res.status === 200) {
+        const parsed = JSON.parse(res.body) as { version?: string };
+        return { ok: true, version: parsed.version };
+      }
     } catch {
-      return false;
+      // ignore
     }
+    return { ok: false };
+  }
+
+  async isHealthy(): Promise<boolean> {
+    return (await this.checkHealth()).ok;
+  }
+
+  async requestShutdown(): Promise<void> {
+    const { host, port } = this.getEndpoint();
+    await new Promise<void>((resolve) => {
+      const req = http.request({ hostname: host, port, path: '/api/v1/shutdown', method: 'POST', timeout: 1500 }, (res) => {
+        res.resume();
+        resolve();
+      });
+      req.on('error', () => resolve());
+      req.on('timeout', () => { req.destroy(); resolve(); });
+      req.end();
+    });
   }
 
   async ensureRunning(): Promise<boolean> {
-    if (await this.isHealthy()) {
-      return true;
-    }
+    const health = await this.checkHealth();
     const bin = this.resolveBinary();
+    if (health.ok) {
+      // Auto-upgrade older running daemon cleanly when plugin updates
+      if (bin && health.version && health.version !== EXPECTED_CORE_VERSION) {
+        this.output.appendLine(`[Shande Switch] Upgrading running daemon v${health.version} -> v${EXPECTED_CORE_VERSION}`);
+        await this.requestShutdown();
+        for (let i = 0; i < 12; i++) {
+          await new Promise((r) => setTimeout(r, 150));
+          if (!(await this.isHealthy())) break;
+        }
+      } else {
+        return true;
+      }
+    }
     if (!bin) {
       this.output.appendLine('[Shande Switch] shande-core binary not found.');
       return false;
@@ -141,6 +175,37 @@ export class DaemonManager {
       // ignore
     }
     return [];
+  }
+
+  async updateLanguage(lang: 'zh' | 'en'): Promise<void> {
+    const { host, port } = this.getEndpoint();
+    const payload = JSON.stringify({ language: lang });
+    await new Promise<void>((resolve) => {
+      const req = http.request(
+        {
+          hostname: host,
+          port,
+          path: '/api/v1/config',
+          method: 'PATCH',
+          timeout: 2000,
+          headers: {
+            'Content-Type': 'application/json',
+            'Content-Length': Buffer.byteLength(payload),
+          },
+        },
+        (res) => {
+          res.resume();
+          resolve();
+        }
+      );
+      req.on('error', () => resolve());
+      req.on('timeout', () => {
+        req.destroy();
+        resolve();
+      });
+      req.write(payload);
+      req.end();
+    });
   }
 
   private httpGet(url: string, timeoutMs: number): Promise<{ status: number; body: string }> {
